@@ -434,6 +434,11 @@ pub enum NetworkEvent {
         source: PeerId,
         envelope: CommunicationEnvelope,
     },
+    /// AutoNAT 외부 역접속 판정 결과입니다. 지갑이 공개 노드 여부를 보여 줄 때 씁니다.
+    ReachabilityChanged {
+        status: &'static str,
+        public_address: Option<String>,
+    },
 }
 
 impl fmt::Display for NetworkEvent {
@@ -550,6 +555,14 @@ impl fmt::Display for NetworkEvent {
             Self::UpdateAvailableReceived { source, version } => write!(
                 formatter,
                 "[P2P 업데이트 알림] PeerId: {source}, 버전: {version}"
+            ),
+            Self::ReachabilityChanged {
+                status,
+                public_address,
+            } => write!(
+                formatter,
+                "[NAT 접근성] 상태: {status}, 외부 주소: {}",
+                public_address.as_deref().unwrap_or("-")
             ),
             Self::SyncRequested {
                 source,
@@ -1296,17 +1309,30 @@ async fn handle_swarm_event(
             crate::log_info!("[NAT 홀 펀칭] {event:?}");
         }
         SwarmEvent::Behaviour(IeumBehaviourEvent::Autonat(event)) => match *event {
-            autonat::Event::StatusChanged { old, new } => match new {
-                autonat::NatStatus::Public(address) => crate::log_info!(
-                    "[자동 역할 판정] 공개 네트워크 지원 가능 · 외부 직접 접근 주소: {address} · 이전 상태: {old:?}"
-                ),
-                autonat::NatStatus::Private => crate::log_info!(
-                    "[자동 역할 판정] 일반 클라이언트 유지 · 외부 역접속 불가 · NAT/방화벽 내부이거나 판정 서버가 같은 공인 IP에 있습니다. 릴레이 또는 다른 공인 IP의 판정 서버가 필요합니다. · 이전 상태: {old:?}"
-                ),
-                autonat::NatStatus::Unknown => crate::log_info!(
-                    "[NAT 접근성 판정] 아직 확정할 수 없습니다. 서로 다른 공인 IP의 AutoNAT 서버 응답을 기다립니다. · 이전 상태: {old:?}"
-                ),
-            },
+            autonat::Event::StatusChanged { old, new } => {
+                let (status, public_address) = match &new {
+                    autonat::NatStatus::Public(address) => ("public", Some(address.to_string())),
+                    autonat::NatStatus::Private => ("private", None),
+                    autonat::NatStatus::Unknown => ("unknown", None),
+                };
+                let _ = event_tx
+                    .send(NetworkEvent::ReachabilityChanged {
+                        status,
+                        public_address,
+                    })
+                    .await;
+                match new {
+                    autonat::NatStatus::Public(address) => crate::log_info!(
+                        "[자동 역할 판정] 공개 네트워크 지원 가능 · 외부 직접 접근 주소: {address} · 이전 상태: {old:?}"
+                    ),
+                    autonat::NatStatus::Private => crate::log_info!(
+                        "[자동 역할 판정] 일반 클라이언트 유지 · 외부 역접속 불가 · NAT/방화벽 내부이거나 판정 서버가 같은 공인 IP에 있습니다. 릴레이 또는 다른 공인 IP의 판정 서버가 필요합니다. · 이전 상태: {old:?}"
+                    ),
+                    autonat::NatStatus::Unknown => crate::log_info!(
+                        "[NAT 접근성 판정] 아직 확정할 수 없습니다. 서로 다른 공인 IP의 AutoNAT 서버 응답을 기다립니다. · 이전 상태: {old:?}"
+                    ),
+                }
+            }
             other => crate::logger::write_repeated_info(&format!("[NAT 접근성 확인 중] {other:?}")),
         },
         SwarmEvent::Behaviour(IeumBehaviourEvent::Ping(event)) => {

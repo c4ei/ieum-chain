@@ -75,6 +75,9 @@ struct RpcState {
     state_store: StateStore,
     peer_count: usize,
     peers: HashMap<String, RpcPeerInfo>,
+    reachability: &'static str,
+    public_address: Option<String>,
+    reward_address: Option<String>,
     sync_current: u64,
     sync_highest: u64,
     sync_active: bool,
@@ -325,6 +328,27 @@ impl RpcNodeHandle {
         Ok(())
     }
 
+    pub fn set_reachability(
+        &self,
+        status: &'static str,
+        public_address: Option<String>,
+    ) -> Result<(), String> {
+        self.state
+            .write()
+            .map(|mut state| {
+                state.reachability = status;
+                state.public_address = public_address;
+            })
+            .map_err(|_| "RPC 상태 쓰기 잠금이 손상되었습니다.".into())
+    }
+
+    pub fn set_reward_address(&self, address: &str) -> Result<(), String> {
+        self.state
+            .write()
+            .map(|mut state| state.reward_address = Some(address.to_string()))
+            .map_err(|_| "RPC 상태 쓰기 잠금이 손상되었습니다.".into())
+    }
+
     pub fn set_peer_count(&self, count: usize) -> Result<(), String> {
         self.state
             .write()
@@ -526,6 +550,9 @@ impl RpcServer {
                 state_store,
                 peer_count: 0,
                 peers: HashMap::new(),
+                reachability: "unknown",
+                public_address: None,
+                reward_address: None,
                 sync_current: initial_height,
                 sync_highest: initial_height,
                 sync_active: false,
@@ -1532,7 +1559,10 @@ fn dispatch(
                 "syncing": state.sync_active,
                 "syncCurrent": state.sync_current,
                 "syncHighest": state.sync_highest,
-                "uptimeSeconds": state.started_at.elapsed().as_secs()
+                "uptimeSeconds": state.started_at.elapsed().as_secs(),
+                "reachability": state.reachability,
+                "publicAddress": state.public_address,
+                "rewardAddress": state.reward_address
             }))
         }
         "ieum_peerInfo" => {
@@ -3053,6 +3083,28 @@ mod tests {
         assert_eq!(sync["readyForTransactions"], true);
         let recovery = dispatch(&shared, "ieum_recoveryStatus", &[]).unwrap();
         assert_eq!(recovery["active"], false);
+    }
+
+    #[test]
+    fn node_status_reports_reachability_and_reward_address() {
+        let server = RpcServer::new(test_rpc_config("node-reachability"));
+        let handle = server.node_handle();
+        let status = dispatch(&server.state, "ieum_nodeStatus", &[]).unwrap();
+        assert_eq!(status["reachability"], "unknown");
+        assert!(status["publicAddress"].is_null());
+        handle
+            .set_reachability("public", Some("/ip4/203.0.113.7/udp/7001/quic-v1".into()))
+            .unwrap();
+        handle
+            .set_reward_address("0x1111111111111111111111111111111111111111")
+            .unwrap();
+        let status = dispatch(&server.state, "ieum_nodeStatus", &[]).unwrap();
+        assert_eq!(status["reachability"], "public");
+        assert_eq!(status["publicAddress"], "/ip4/203.0.113.7/udp/7001/quic-v1");
+        assert_eq!(
+            status["rewardAddress"],
+            "0x1111111111111111111111111111111111111111"
+        );
     }
 
     #[test]
