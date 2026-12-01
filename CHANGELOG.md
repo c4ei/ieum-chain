@@ -1,5 +1,9 @@
 # 변경 기록
 
+## 1.0.19.0 - 2026-12-01
+
+- 1.0.18.1로 병합했던 노드 접근성 RPC 변경을 바이너리 릴리스 대상 버전으로 다시 매깁니다. 릴리스 워크플로는 네 번째 자리만 바뀌면 문서 개정으로 보고 바이너리를 만들지 않습니다.
+
 ## 1.0.18.1 - 2026-12-01
 
 - RPC `ieum_nodeStatus`에 `reachability`(`public`/`private`/`unknown`), `publicAddress`, `rewardAddress`를 추가했습니다.
