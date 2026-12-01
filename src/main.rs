@@ -859,6 +859,7 @@ async fn main() -> Result<(), String> {
         Path::new("data/keys/node_wallet.keystore"),
         Path::new("data/keys/node_wallet.password"),
     )?;
+    rpc.set_reward_address(&reward_wallet.address())?;
     let reward_registration_bytes =
         NodeRewardRegistration::bytes_to_sign(&reward_wallet.address(), &peer_id.to_string());
     let local_reward_registration = NodeRewardRegistration {
@@ -1967,6 +1968,11 @@ async fn main() -> Result<(), String> {
                         ieum_chain::logger::write_repeated_error(
                             &format!("[P2P 접속 실패] PeerId: {peer} · 오류: {error}{guidance}"),
                         );
+                    }
+                    Some(NetworkEvent::ReachabilityChanged { status, public_address }) => {
+                        if let Err(error) = rpc.set_reachability(status, public_address) {
+                            ieum_chain::logger::write_repeated_error(&format!("[NAT 접근성 기록 실패] {error}"));
+                        }
                     }
                     Some(event) => log_info!("{event}"),
                     None => {

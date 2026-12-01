@@ -1,5 +1,11 @@
 # 변경 기록
 
+## 1.0.18.1 - 2026-12-01
+
+- RPC `ieum_nodeStatus`에 `reachability`(`public`/`private`/`unknown`), `publicAddress`, `rewardAddress`를 추가했습니다.
+  - AutoNAT 외부 역접속 판정 결과와 이 노드의 보상 주소를 Wallet이 보여 줄 수 있게 합니다.
+- 합의, 프로토콜 버전, 블록·상태 해시, P2P 메시지 형식은 바뀌지 않습니다. 메인 검증자 4대는 업그레이드하지 않아도 됩니다.
+
 ## 1.0.18.0 - 2026-11-26
 
 - 프로토콜 v7(`upgrades.json`에 활성 높이를 등록해야 켜짐): 하루에 새로 적립을 시작하는 주소를 50개까지만 받습니다.
