@@ -1162,9 +1162,10 @@ impl ConsensusRuntime {
                 }
                 crate::scheduled_event::ScheduledEventAction::StorageDailySettlement {
                     epoch,
+                    part,
                     attestations,
                     payments,
-                } if event.id == crate::storage_market::settlement_event_id(*epoch) => {
+                } if event.id == crate::storage_market::settlement_event_id(*epoch, *part) => {
                     let active: HashSet<&str> =
                         self.validators.iter().map(|v| v.id.as_str()).collect();
                     let expected = self.chain.staking().storage.calculate_settlement(

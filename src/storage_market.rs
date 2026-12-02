@@ -25,6 +25,10 @@ pub const STORAGE_MIN_ATTESTERS: usize = 3;
 /// 마지막 날 정산이 들어올 시간을 남기고 환불합니다.
 pub const REFUND_GRACE_SECONDS: u64 = 2 * REWARD_EPOCH_SECONDS;
 pub const MAX_ATTESTATIONS: usize = 10_000;
+/// 이 일수 연속으로 확인을 통과하지 못한 replica는 담보를 깎고 다른 제공자로 옮깁니다.
+pub const MAX_MISSED_DAYS: u64 = 3;
+/// 연속 실패 한 번에 깎는 담보 비율(10%)입니다. 깎은 몫은 파일 주인에게 보상합니다.
+pub const STORAGE_SLASH_BPS: u128 = 1_000;
 
 /// 검증자가 제공자에게 무작위 조각을 받아 Merkle 증명을 확인한 결과입니다.
 /// 조각 번호는 검증자가 확인 시점에 무작위로 고르므로 제공자가 미리 알 수 없습니다.
@@ -70,8 +74,13 @@ pub struct StoragePayment {
     pub amount: u128,
 }
 
-pub fn settlement_event_id(epoch: u64) -> String {
-    format!("ieum-storage-settle-v1-{epoch}")
+/// 하루 정산 이벤트 ID입니다. replica가 많으면 같은 날을 여러 묶음(part)으로 나눕니다.
+pub fn settlement_event_id(epoch: u64, part: u32) -> String {
+    if part == 0 {
+        format!("ieum-storage-settle-v1-{epoch}")
+    } else {
+        format!("ieum-storage-settle-v1-{epoch}-{part}")
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -98,6 +107,34 @@ pub struct StorageDeal {
     pub price_per_gib_day: u128,
     #[serde(with = "crate::model::decimal_u128")]
     pub escrow: u128,
+    /// replica별 맡은 날(epoch)입니다. 교체된 제공자는 이 날부터 다시 3일 여유를 받습니다.
+    #[serde(default)]
+    pub assigned_epochs: Vec<u64>,
+    /// replica별 마지막으로 하루 몫을 받은 날입니다(0 = 아직 없음). 같은 날 두 번 받지 않게 합니다.
+    #[serde(default)]
+    pub last_paid: Vec<u64>,
+}
+
+impl StorageDeal {
+    fn slot(&self, provider: &str) -> Option<usize> {
+        self.replicas.iter().position(|r| r == provider)
+    }
+    pub fn paid_on(&self, index: usize) -> u64 {
+        self.last_paid.get(index).copied().unwrap_or(0)
+    }
+    fn assigned_on(&self, index: usize) -> u64 {
+        self.assigned_epochs
+            .get(index)
+            .copied()
+            .unwrap_or(self.start_at / REWARD_EPOCH_SECONDS)
+    }
+    pub fn active_on(&self, epoch: u64) -> bool {
+        (self.start_at / REWARD_EPOCH_SECONDS..self.end_at / REWARD_EPOCH_SECONDS).contains(&epoch)
+    }
+    pub fn already_paid(&self, provider: &str, epoch: u64) -> bool {
+        self.slot(provider)
+            .is_some_and(|i| self.paid_on(i) >= epoch)
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -285,6 +322,8 @@ impl StorageState {
                 end_at: timestamp + u64::from(days) * REWARD_EPOCH_SECONDS,
                 price_per_gib_day: PRICE_PER_GIB_DAY,
                 escrow,
+                assigned_epochs: vec![timestamp / REWARD_EPOCH_SECONDS; REPLICAS],
+                last_paid: vec![0; REPLICAS],
             },
         );
         Ok(id)
@@ -347,9 +386,10 @@ impl StorageState {
         let mut payments = Vec::new();
         for ((deal_id, provider), count) in passed {
             let deal = &self.deals[deal_id];
-            let start = deal.start_at / REWARD_EPOCH_SECONDS;
-            let end = deal.end_at / REWARD_EPOCH_SECONDS;
-            if count < STORAGE_MIN_ATTESTERS || !(start..end).contains(&epoch) {
+            if count < STORAGE_MIN_ATTESTERS
+                || !deal.active_on(epoch)
+                || deal.already_paid(provider, epoch)
+            {
                 continue;
             }
             let left = remaining.entry(deal_id).or_insert(deal.escrow);
@@ -370,9 +410,13 @@ impl StorageState {
     }
 
     /// 정산 몫을 예치금에서 빼고 (받을 주소, 금액)을 돌려줍니다.
+    /// 첫 묶음(part 0)에서는 3일 연속 실패한 replica의 담보를 깎아 주인에게 보상하고 다른 제공자로 옮깁니다.
     pub fn apply_settlement(
         &mut self,
+        epoch: u64,
+        part: u32,
         payments: &[StoragePayment],
+        timestamp: u64,
     ) -> Result<Vec<(Address, u128)>, String> {
         let mut credits = Vec::with_capacity(payments.len());
         for payment in payments {
@@ -380,16 +424,138 @@ impl StorageState {
                 .deals
                 .get_mut(&payment.deal_id)
                 .ok_or("정산할 deal이 없습니다.")?;
-            if !deal.replicas.contains(&payment.provider) {
-                return Err("deal의 제공자가 아닙니다.".into());
+            let slot = deal
+                .slot(&payment.provider)
+                .ok_or("deal의 제공자가 아닙니다.")?;
+            if deal.paid_on(slot) >= epoch {
+                return Err("같은 날 같은 replica를 두 번 정산할 수 없습니다.".into());
             }
             deal.escrow = deal
                 .escrow
                 .checked_sub(payment.amount)
                 .ok_or("deal 예치금보다 많이 정산할 수 없습니다.")?;
+            if deal.last_paid.len() != deal.replicas.len() {
+                deal.last_paid.resize(deal.replicas.len(), 0);
+            }
+            deal.last_paid[slot] = epoch;
             credits.push((payment.provider.clone(), payment.amount));
         }
+        if part == 0 {
+            credits.extend(self.sweep_failures(epoch, timestamp));
+        }
         Ok(credits)
+    }
+
+    /// epoch 전 3일(epoch-3 ~ epoch-1) 동안 한 번도 받지 못한 replica를 처리합니다.
+    /// 정산 이벤트는 그날 누군가 통과했을 때만 생기므로 검증자 쪽 장애로 모두 깎이지는 않습니다.
+    fn sweep_failures(&mut self, epoch: u64, timestamp: u64) -> Vec<(Address, u128)> {
+        let mut failed = Vec::new();
+        for (deal_id, deal) in &self.deals {
+            if epoch < MAX_MISSED_DAYS || !deal.active_on(epoch) {
+                continue;
+            }
+            let window_start = epoch - MAX_MISSED_DAYS;
+            for (slot, provider) in deal.replicas.iter().enumerate() {
+                if deal.assigned_on(slot) <= window_start && deal.paid_on(slot) < window_start {
+                    failed.push((deal_id.clone(), slot, provider.clone()));
+                }
+            }
+        }
+        let mut credits = Vec::new();
+        for (deal_id, slot, provider) in failed {
+            let owner = self.deals[&deal_id].owner.clone();
+            if let Some(p) = self.providers.get_mut(&provider) {
+                let cut = p.bond * STORAGE_SLASH_BPS / 10_000;
+                p.bond -= cut;
+                if cut > 0 {
+                    credits.push((owner, cut));
+                }
+            }
+            self.replace_replica(&deal_id, slot, epoch, timestamp);
+        }
+        credits
+    }
+
+    /// 남은 replica와 다른 대역, 남은 용량, 현재 요구 담보를 갖춘 제공자 중 가장 덜 바쁜 곳으로 옮깁니다.
+    /// 후보가 없으면 그대로 두고 3일 뒤 다시 확인합니다. 새 제공자는 남은 replica에서 조각을 받아 옵니다.
+    fn replace_replica(&mut self, deal_id: &str, slot: usize, epoch: u64, timestamp: u64) {
+        let deal = &self.deals[deal_id];
+        let old = deal.replicas[slot].clone();
+        let size = deal.size_bytes;
+        let taken: BTreeSet<&str> = deal
+            .replicas
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != slot)
+            .filter_map(|(_, r)| self.providers.get(r).map(|p| p.network_group.as_str()))
+            .collect();
+        let candidate = self
+            .providers
+            .iter()
+            .filter(|(a, p)| {
+                !deal.replicas.contains(a)
+                    && **a != deal.owner
+                    && !taken.contains(p.network_group.as_str())
+                    && p.bond >= required_bond(timestamp)
+                    && (p.capacity_gib * GIB).saturating_sub(p.used_bytes) >= size
+            })
+            .min_by_key(|(a, p)| (p.used_bytes, (*a).clone()))
+            .map(|(a, _)| a.clone());
+        let deal = self.deals.get_mut(deal_id).expect("deal");
+        let start = deal.start_at / REWARD_EPOCH_SECONDS;
+        deal.assigned_epochs.resize(deal.replicas.len(), start);
+        deal.last_paid.resize(deal.replicas.len(), 0);
+        deal.assigned_epochs[slot] = epoch;
+        let Some(new) = candidate else {
+            return;
+        };
+        deal.replicas[slot] = new.clone();
+        deal.last_paid[slot] = 0;
+        if let Some(p) = self.providers.get_mut(&old) {
+            p.used_bytes = p.used_bytes.saturating_sub(size);
+        }
+        if let Some(p) = self.providers.get_mut(&new) {
+            p.used_bytes += size;
+        }
+    }
+
+    /// RPC 제출 전 미리 확인합니다. 복사본에 적용해 보고 실패하면 거절합니다.
+    pub fn precheck(
+        &self,
+        action: &crate::model::TransactionAction,
+        from: &str,
+        amount: u128,
+        nonce: u64,
+        now: u64,
+    ) -> Result<(), String> {
+        use crate::model::TransactionAction as A;
+        let mut copy = self.clone();
+        match action {
+            A::StorageRegister {
+                capacity_gib,
+                network_group,
+            } => copy.register(from, amount, *capacity_gib, network_group, now),
+            A::StorageDeal {
+                merkle_root,
+                size_bytes,
+                days,
+                replicas,
+            } => copy
+                .open_deal(
+                    from,
+                    nonce,
+                    amount,
+                    merkle_root,
+                    *size_bytes,
+                    *days,
+                    replicas,
+                    now,
+                )
+                .map(|_| ()),
+            A::StorageRefund { deal_id } => copy.refund(from, deal_id, now).map(|_| ()),
+            A::StorageExit => copy.exit(from).map(|_| ()),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -558,7 +724,7 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let credits = s.apply_settlement(&pay).unwrap();
+        let credits = s.apply_settlement(epoch, 1, &pay, t).unwrap();
         assert_eq!(credits, vec![(addr('a'), PRICE_PER_GIB_DAY)]);
         assert_eq!(s.deals[&id].escrow, price - PRICE_PER_GIB_DAY);
         // 기간 밖 날짜는 지급하지 않습니다.
@@ -579,6 +745,86 @@ mod tests {
             s.calculate_settlement(epoch + 2, epoch + 3, &late, &active)
                 .unwrap()
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn three_missed_days_slash_and_replace_replica() {
+        let mut s = StorageState::default();
+        let t = REWARD_ACTIVATION_UNIX - REWARD_ACTIVATION_UNIX % DAY + 10 * DAY;
+        for c in ['a', 'b', 'c', 'd'] {
+            s.register(&addr(c), 100 * IEUM, 100, &group(c), t).unwrap();
+        }
+        let reps = vec![addr('a'), addr('b'), addr('c')];
+        let price = deal_price(10, 10).unwrap();
+        let id = s
+            .open_deal(&addr('e'), 0, price, &"5".repeat(64), 10, 10, &reps, t)
+            .unwrap();
+        let e0 = t / DAY;
+        let pay = |who: char, amount| StoragePayment {
+            deal_id: id.clone(),
+            provider: addr(who),
+            amount,
+        };
+        // a·b만 매일 받고 c는 3일 동안 한 번도 못 받습니다.
+        for day in 0..3 {
+            let credits = s
+                .apply_settlement(e0 + day, 0, &[pay('a', 1), pay('b', 1)], t + day * DAY)
+                .unwrap();
+            assert_eq!(credits.len(), 2, "아직 3일이 안 됨");
+        }
+        assert!(
+            s.apply_settlement(e0 + 2, 1, &[pay('a', 1)], t).is_err(),
+            "같은 날 두 번 정산 불가"
+        );
+        let credits = s
+            .apply_settlement(e0 + 3, 0, &[pay('a', 1), pay('b', 1)], t + 3 * DAY)
+            .unwrap();
+        assert!(
+            credits.contains(&(addr('e'), 10 * IEUM)),
+            "c 담보 10%를 주인에게"
+        );
+        assert_eq!(s.providers[&addr('c')].bond, 90 * IEUM);
+        assert_eq!(s.providers[&addr('c')].used_bytes, 0);
+        assert_eq!(s.providers[&addr('d')].used_bytes, 10);
+        assert_eq!(s.deals[&id].replicas[2], addr('d'));
+        // 새 제공자 d는 맡은 날부터 3일 여유가 있습니다.
+        for day in 4..6 {
+            let credits = s
+                .apply_settlement(e0 + day, 0, &[pay('a', 1), pay('b', 1)], t + day * DAY)
+                .unwrap();
+            assert_eq!(credits.len(), 2);
+        }
+        let credits = s
+            .apply_settlement(e0 + 6, 0, &[pay('a', 1), pay('b', 1)], t + 6 * DAY)
+            .unwrap();
+        assert!(
+            credits.contains(&(addr('e'), 10 * IEUM)),
+            "d도 3일 실패하면 깎임"
+        );
+        // 다른 대역 후보가 없으면(c는 담보 부족) 그대로 둡니다.
+        assert_eq!(s.deals[&id].replicas[2], addr('d'));
+        assert!(
+            s.precheck(
+                &crate::model::TransactionAction::StorageExit,
+                &addr('d'),
+                0,
+                0,
+                t
+            )
+            .is_err()
+        );
+        assert!(
+            s.precheck(
+                &crate::model::TransactionAction::StorageRefund {
+                    deal_id: id.clone()
+                },
+                &addr('e'),
+                0,
+                0,
+                t
+            )
+            .is_err()
         );
     }
 }

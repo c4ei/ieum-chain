@@ -2164,6 +2164,21 @@ fn submission_policy(state: &RpcState, transaction: &Transaction) -> Result<(), 
             "파일 저장 거래는 프로토콜 v8 활성화 높이 이후에 제출할 수 있습니다.".into(),
         ));
     }
+    if transaction.action.is_storage() {
+        // 블록에서 빠질 거래(기간 전 환불, 보관 중 탈퇴 등)는 제출 단계에서 바로 알려 줍니다.
+        state
+            .chain
+            .staking()
+            .storage
+            .precheck(
+                &transaction.action,
+                &normalize_address(&transaction.from),
+                transaction.amount,
+                transaction.nonce,
+                now,
+            )
+            .map_err(|error| (-32000, error))?;
+    }
     if let crate::model::TransactionAction::GrantAccrual { recipient } = &transaction.action {
         if state
             .upgrade_schedule
