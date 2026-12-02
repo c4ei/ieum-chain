@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::CHUNK_SIZE;
 use crate::merkle::{self, Hash};
+use crate::{BLOCK_SIZE, CHUNK_SIZE};
 
 /// 직전 확정 블록 해시로 조각 번호를 정하므로 제공자가 미리 고를 수 없다.
 pub fn challenge_index(
@@ -55,6 +55,88 @@ pub fn verify_response(
         expected_index as usize,
         chunk_count as usize,
         &siblings,
+    ) {
+        Ok(())
+    } else {
+        Err("Merkle 증명이 맞지 않습니다.".into())
+    }
+}
+
+/// 검증자 확인용 작은 증명: 4 KiB 블록 하나 + 조각 안 경로 + 파일 경로.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BlockProof {
+    pub index: u64,
+    pub block: u32,
+    pub block_hex: String,
+    pub inner_siblings_hex: Vec<String>,
+    pub outer_siblings_hex: Vec<String>,
+}
+
+/// 조각 길이에 따른 블록 수입니다. 검증자는 이 범위에서 무작위로 고른다.
+pub fn block_count_for(size_bytes: u64, index: u64) -> u32 {
+    expected_chunk_len(size_bytes, index).div_ceil(BLOCK_SIZE as u64) as u32
+}
+
+pub fn make_block_proof(
+    chunk: &[u8],
+    outer_siblings: &[Hash],
+    index: u64,
+    block: u32,
+) -> Result<BlockProof, String> {
+    let blocks = merkle::block_leaves(chunk);
+    let inner = merkle::proof(&blocks, block as usize)?;
+    let start = block as usize * BLOCK_SIZE;
+    let end = (start + BLOCK_SIZE).min(chunk.len());
+    Ok(BlockProof {
+        index,
+        block,
+        block_hex: hex::encode(&chunk[start..end]),
+        inner_siblings_hex: inner.iter().map(hex::encode).collect(),
+        outer_siblings_hex: outer_siblings.iter().map(hex::encode).collect(),
+    })
+}
+
+/// 검증자는 메모리에서만 확인하고 블록을 버린다.
+pub fn verify_block_proof(
+    root: &Hash,
+    size_bytes: u64,
+    index: u64,
+    block: u32,
+    proof: &BlockProof,
+) -> Result<(), String> {
+    let chunk_count = chunk_count_for(size_bytes)?;
+    if index >= chunk_count || proof.index != index || proof.block != block {
+        return Err("요청한 조각·블록 번호와 다릅니다.".into());
+    }
+    let chunk_len = expected_chunk_len(size_bytes, index);
+    let block_count = block_count_for(size_bytes, index);
+    if block >= block_count {
+        return Err("블록 번호가 범위를 벗어났습니다.".into());
+    }
+    let data = hex::decode(&proof.block_hex).map_err(|_| "블록 hex 형식 오류".to_string())?;
+    let expected_len = (chunk_len - u64::from(block) * BLOCK_SIZE as u64).min(BLOCK_SIZE as u64);
+    if data.len() as u64 != expected_len {
+        return Err("블록 길이가 맞지 않습니다.".into());
+    }
+    let parse = |list: &[String]| {
+        list.iter()
+            .map(|v| parse_hash(v))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let inner = merkle::fold(
+        &merkle::block_hash(&data),
+        block as usize,
+        block_count as usize,
+        &parse(&proof.inner_siblings_hex)?,
+    )
+    .ok_or("블록 증명이 맞지 않습니다.")?;
+    let leaf = merkle::leaf_from_inner(&inner);
+    if merkle::verify(
+        root,
+        &leaf,
+        index as usize,
+        chunk_count as usize,
+        &parse(&proof.outer_siblings_hex)?,
     ) {
         Ok(())
     } else {

@@ -136,6 +136,25 @@ impl ChunkStore {
         })
     }
 
+    /// 검증자의 확인 질문에 블록 하나와 경로로 답한다(약 5 KiB).
+    pub fn respond_block(
+        &self,
+        root_hex: &str,
+        index: u64,
+        block: u32,
+    ) -> Result<crate::challenge::BlockProof, String> {
+        let manifest = self.manifest(root_hex)?;
+        if index >= manifest.chunk_count
+            || block >= crate::challenge::block_count_for(manifest.size_bytes, index)
+        {
+            return Err("조각·블록 번호가 범위를 벗어났습니다.".into());
+        }
+        let leaves = self.leaves(root_hex)?;
+        let chunk = self.chunk(root_hex, index)?;
+        let outer = merkle::proof(&leaves, index as usize)?;
+        crate::challenge::make_block_proof(&chunk, &outer, index, block)
+    }
+
     /// 보관 중인 조각이 손상되지 않았는지 전부 다시 계산해 본다.
     pub fn self_check(&self, root_hex: &str) -> Result<(), String> {
         let manifest = self.manifest(root_hex)?;
@@ -247,6 +266,46 @@ mod tests {
             let response = store.respond(&manifest.root_hex, index).unwrap();
             verify_response(&root, manifest.size_bytes, index, &response).unwrap();
         }
+
+        // 작은 증명: 마지막 조각(1234바이트)의 블록 0과 가득 찬 조각의 마지막 블록.
+        for (index, block) in [(3u64, 0u32), (0, 255), (1, 7)] {
+            let proof = store
+                .respond_block(&manifest.root_hex, index, block)
+                .unwrap();
+            assert!(proof.block_hex.len() <= 2 * crate::BLOCK_SIZE);
+            crate::challenge::verify_block_proof(&root, manifest.size_bytes, index, block, &proof)
+                .unwrap();
+            let mut bad = proof.clone();
+            bad.block_hex.replace_range(
+                0..2,
+                if &bad.block_hex[..2] == "ff" {
+                    "00"
+                } else {
+                    "ff"
+                },
+            );
+            assert!(
+                crate::challenge::verify_block_proof(
+                    &root,
+                    manifest.size_bytes,
+                    index,
+                    block,
+                    &bad
+                )
+                .is_err()
+            );
+            assert!(
+                crate::challenge::verify_block_proof(
+                    &root,
+                    manifest.size_bytes,
+                    index,
+                    block + 1,
+                    &proof
+                )
+                .is_err()
+            );
+        }
+        assert!(store.respond_block(&manifest.root_hex, 3, 1).is_err());
 
         store.self_check(&manifest.root_hex).unwrap();
         let restored = dir.join("restored.bin");

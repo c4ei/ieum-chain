@@ -1,16 +1,43 @@
 use sha2::{Digest, Sha256};
 
+use crate::BLOCK_SIZE;
+
 pub type Hash = [u8; 32];
 
 // 잎과 내부 노드 접두어를 달리해 잎 해시를 내부 노드로 속이는 공격을 막는다.
 const LEAF_PREFIX: u8 = 0x00;
 const NODE_PREFIX: u8 = 0x01;
+const BLOCK_PREFIX: u8 = 0x02;
 
+/// 조각 잎 = H(0x00 ‖ 조각 안 4 KiB 블록들의 Merkle root).
+/// 확인할 때 1 MiB 조각 대신 블록 하나(약 5 KiB 증명)만 보내면 된다.
 pub fn leaf_hash(chunk: &[u8]) -> Hash {
+    leaf_from_inner(&inner_root(chunk))
+}
+
+pub fn leaf_from_inner(inner: &Hash) -> Hash {
     let mut hasher = Sha256::new();
     hasher.update([LEAF_PREFIX]);
-    hasher.update(chunk);
+    hasher.update(inner);
     hasher.finalize().into()
+}
+
+pub fn block_hash(block: &[u8]) -> Hash {
+    let mut hasher = Sha256::new();
+    hasher.update([BLOCK_PREFIX]);
+    hasher.update(block);
+    hasher.finalize().into()
+}
+
+pub fn block_leaves(chunk: &[u8]) -> Vec<Hash> {
+    if chunk.is_empty() {
+        return vec![block_hash(&[])];
+    }
+    chunk.chunks(BLOCK_SIZE).map(block_hash).collect()
+}
+
+fn inner_root(chunk: &[u8]) -> Hash {
+    root(&block_leaves(chunk)).expect("블록이 하나 이상 있다")
 }
 
 fn node_hash(left: &Hash, right: &Hash) -> Hash {
@@ -70,8 +97,13 @@ pub fn verify(
     leaf_count: usize,
     siblings: &[Hash],
 ) -> bool {
+    fold(leaf, index, leaf_count, siblings).is_some_and(|root| root == *expected_root)
+}
+
+/// 잎과 형제 해시로 root를 다시 계산한다. 형제 수가 맞지 않으면 None.
+pub fn fold(leaf: &Hash, index: usize, leaf_count: usize, siblings: &[Hash]) -> Option<Hash> {
     if index >= leaf_count {
-        return false;
+        return None;
     }
     let mut current = *leaf;
     let mut position = index;
@@ -80,9 +112,7 @@ pub fn verify(
     while width > 1 {
         let sibling = position ^ 1;
         if sibling < width {
-            let Some(hash) = siblings.get(used) else {
-                return false;
-            };
+            let hash = siblings.get(used)?;
             current = if position.is_multiple_of(2) {
                 node_hash(&current, hash)
             } else {
@@ -93,7 +123,7 @@ pub fn verify(
         position /= 2;
         width = width.div_ceil(2);
     }
-    used == siblings.len() && current == *expected_root
+    (used == siblings.len()).then_some(current)
 }
 
 #[cfg(test)]
