@@ -3,6 +3,7 @@
 
 pub mod challenge;
 pub mod merkle;
+pub mod net;
 pub mod store;
 
 pub const CHUNK_SIZE: usize = 1024 * 1024;
