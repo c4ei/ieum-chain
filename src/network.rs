@@ -30,6 +30,8 @@ use tokio::sync::mpsc;
 pub const BLOCK_TOPIC: &str = "ieum-chain/blocks/1";
 pub const CONSENSUS_TOPIC: &str = "ieum-chain/consensus/2";
 pub const SYNC_TOPIC: &str = "ieum-chain/sync/2";
+/// 저장 확인 서명 전용 토픽입니다. 이전 버전 노드는 구독하지 않아 모르는 메시지를 받지 않습니다.
+pub const STORAGE_TOPIC: &str = "ieum-storage/1";
 pub const COMMUNICATION_PROTOCOL: &str = "/ieum-chain/communication/1";
 pub const SYNC_PROTOCOL: &str = "/ieum-chain/sync/1";
 /// 파일 저장 보관 확인(v8). 제공자 모드 노드만 답하고 메인 노드(검증자)는 묻기만 합니다.
@@ -293,6 +295,8 @@ pub enum WireMessage {
     // 새 variant는 bincode enum index 호환성을 위해 항상 기존 variant 뒤에 추가합니다.
     RoundChange(SignedRoundChange),
     NodeServiceAttestation(NodeServiceAttestation),
+    /// STORAGE_TOPIC에서만 보냅니다.
+    StorageAttestation(crate::storage_market::StorageProofAttestation),
 }
 
 /// GossipSub 토픽 상태와 무관하게 연결된 피어에게 직접 보내는 원장 동기화 요청입니다.
@@ -343,6 +347,7 @@ pub enum NetworkCommand {
     PublishValidatorRegistration(ValidatorRegistration),
     PublishNodeRewardRegistration(NodeRewardRegistration),
     PublishNodeServiceAttestation(NodeServiceAttestation),
+    PublishStorageAttestation(crate::storage_market::StorageProofAttestation),
     PublishUpdateAvailable {
         version: String,
     },
@@ -436,6 +441,10 @@ pub enum NetworkEvent {
     NodeServiceAttestationReceived {
         source: PeerId,
         attestation: NodeServiceAttestation,
+    },
+    StorageAttestationReceived {
+        source: PeerId,
+        attestation: crate::storage_market::StorageProofAttestation,
     },
     UpdateAvailableReceived {
         source: PeerId,
@@ -584,6 +593,14 @@ impl fmt::Display for NetworkEvent {
                 formatter,
                 "[노드 활동 증명 수신] PeerId: {source}, 대상: {}, 검증자: {}, 가동률: {}bp",
                 attestation.peer_id, attestation.validator_id, attestation.uptime_bps
+            ),
+            Self::StorageAttestationReceived {
+                source,
+                attestation,
+            } => write!(
+                formatter,
+                "[저장 확인 서명 수신] PeerId: {source}, deal: {}, 제공자: {}, 검증자: {}",
+                attestation.deal_id, attestation.provider, attestation.validator_id
             ),
             Self::UpdateAvailableReceived { source, version } => write!(
                 formatter,
@@ -809,6 +826,7 @@ impl P2pNode {
                     gossipsub.subscribe(&gossipsub::IdentTopic::new(BLOCK_TOPIC))?;
                     gossipsub.subscribe(&gossipsub::IdentTopic::new(CONSENSUS_TOPIC))?;
                     gossipsub.subscribe(&gossipsub::IdentTopic::new(SYNC_TOPIC))?;
+                    gossipsub.subscribe(&gossipsub::IdentTopic::new(STORAGE_TOPIC))?;
                     let mdns = mdns::tokio::Behaviour::new(mdns::Config::default(), peer_id)?;
                     let store = kad::store::MemoryStore::new(peer_id);
                     let mut kademlia = kad::Behaviour::new(peer_id, store);
@@ -995,6 +1013,13 @@ impl P2pNode {
                                     &mut swarm,
                                     CONSENSUS_TOPIC,
                                     &WireMessage::NodeServiceAttestation(attestation),
+                                );
+                            }
+                            Some(NetworkCommand::PublishStorageAttestation(attestation)) => {
+                                publish(
+                                    &mut swarm,
+                                    STORAGE_TOPIC,
+                                    &WireMessage::StorageAttestation(attestation),
                                 );
                             }
                             Some(NetworkCommand::PublishUpdateAvailable { version }) => {
@@ -1588,6 +1613,12 @@ async fn handle_swarm_event(
                 }
                 WireMessage::NodeServiceAttestation(attestation) => {
                     NetworkEvent::NodeServiceAttestationReceived {
+                        source: propagation_source,
+                        attestation,
+                    }
+                }
+                WireMessage::StorageAttestation(attestation) => {
+                    NetworkEvent::StorageAttestationReceived {
                         source: propagation_source,
                         attestation,
                     }

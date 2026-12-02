@@ -925,6 +925,8 @@ async fn main() -> Result<(), String> {
     );
     let mut service_observations = HashMap::<String, ServiceObservation>::new();
     let mut service_attestations = BTreeMap::<(u64, String, String), NodeServiceAttestation>::new();
+    // 파일 저장 확인(v8). 메모리에서만 동작하고 파일은 저장하지 않습니다.
+    let mut storage_runtime = ieum_chain::storage_runtime::StorageRuntime::default();
     upgrades.ensure_supported(
         rpc.chain()?.tip_height().saturating_add(1),
         SUPPORTED_PROTOCOL_VERSION,
@@ -1157,6 +1159,33 @@ async fn main() -> Result<(), String> {
                             .map_err(|error| error.to_string())?;
                     }
                     service_attestations.retain(|(known_epoch, _, _), _| *known_epoch + 1 >= epoch);
+                }
+                if local_is_validator
+                    && upgrades.version_at(consensus.chain.tip_height().saturating_add(1))
+                        >= ieum_chain::storage_market::STORAGE_PROTOCOL_VERSION
+                {
+                    // 지갑 서명으로 확인된 (보상 주소 → PeerId)만 씁니다. IP는 체인에 남기지 않습니다.
+                    let peers = node_reward_registrations
+                        .values()
+                        .map(|registration: &NodeRewardRegistration| {
+                            (registration.reward_address.clone(), registration.peer_id.clone())
+                        })
+                        .collect::<HashMap<_, _>>();
+                    let plan = storage_runtime.plan(
+                        &consensus.chain.staking().storage,
+                        &peers,
+                        unix_timestamp(),
+                        &local_validator_address,
+                    );
+                    for (request_id, peer, request) in plan {
+                        let Ok(peer) = peer.parse::<libp2p::PeerId>() else {
+                            continue;
+                        };
+                        commands
+                            .send(NetworkCommand::RequestStorageProof { peer, request_id, request })
+                            .await
+                            .map_err(|error| error.to_string())?;
+                    }
                 }
             }
             _ = snapshot_tick.tick() => {
@@ -1430,6 +1459,19 @@ async fn main() -> Result<(), String> {
                             });
                         }
                     }
+                    if upgrades.version_at(consensus.chain.tip_height() + 1)
+                        >= ieum_chain::storage_market::STORAGE_PROTOCOL_VERSION
+                    {
+                        let active = validators.iter().map(|v| v.id.as_str()).collect::<HashSet<_>>();
+                        if let Some(event) = storage_runtime.settlement_event(
+                            &consensus.chain.staking().storage,
+                            timestamp,
+                            &active,
+                            consensus.chain.executed_events(),
+                        ) {
+                            due_events.push(event);
+                        }
+                    }
                     if consensus.can_make_proposal()
                         && std::time::Instant::now() >= next_block_at
                         && (rpc.has_pending_transactions()? || !due_events.is_empty())
@@ -1655,6 +1697,33 @@ async fn main() -> Result<(), String> {
                                 "[노드 보상 등록] 서로 다른 노드 {}/100개 확인",
                                 node_reward_registrations.len().min(100)
                             );
+                        }
+                    }
+                    Some(NetworkEvent::StorageProofReceived { request_id, result, .. }) if !is_client && local_is_validator => {
+                        let Some(check) = storage_runtime.on_proof(request_id, result) else {
+                            continue;
+                        };
+                        let attestation = match consensus.sign_storage_attestation(check) {
+                            Ok(value) => value,
+                            Err(error) => {
+                                log_error!("[저장 확인 서명 실패] {error}");
+                                continue;
+                            }
+                        };
+                        let active = validators.iter().map(|v| v.id.as_str()).collect::<HashSet<_>>();
+                        if storage_runtime.insert(attestation.clone(), &active, unix_timestamp()).unwrap_or(false) {
+                            commands
+                                .send(NetworkCommand::PublishStorageAttestation(attestation))
+                                .await
+                                .map_err(|error| error.to_string())?;
+                        }
+                    }
+                    Some(NetworkEvent::StorageAttestationReceived { source, attestation }) if !is_client => {
+                        let active = validators.iter().map(|v| v.id.as_str()).collect::<HashSet<_>>();
+                        if let Err(error) = storage_runtime.insert(attestation, &active, unix_timestamp()) {
+                            log_error!("[저장 확인 서명 거부] PeerId: {source} · {error}");
+                            commands.send(NetworkCommand::PenalizePeer { peer_id: source, points: 25 })
+                                .await.map_err(|error| error.to_string())?;
                         }
                     }
                     Some(NetworkEvent::NodeServiceAttestationReceived { source, attestation }) if !is_client => {
