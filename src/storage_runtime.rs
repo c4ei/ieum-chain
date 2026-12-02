@@ -207,14 +207,19 @@ impl StorageRuntime {
     ) -> Option<ScheduledEvent> {
         let current = now / REWARD_EPOCH_SECONDS;
         for epoch in current.saturating_sub(KEEP_EPOCHS)..current {
-            let id = settlement_event_id(epoch);
-            if executed.contains(&id) {
-                continue;
-            }
+            // 같은 날 이미 실행된 묶음 다음 번호를 씁니다. 이미 받은 replica는 다시 담지 않습니다.
+            let part = (0..u32::MAX)
+                .find(|p| !executed.contains(&settlement_event_id(epoch, *p)))
+                .unwrap_or(u32::MAX);
+            let id = settlement_event_id(epoch, part);
             // (deal, 제공자)마다 서명 3개씩만 담습니다. 키 순서라 모든 검증자가 같은 목록을 만듭니다.
             let mut groups = BTreeMap::<(&str, &str), Vec<&StorageProofAttestation>>::new();
             for ((e, deal, provider, _), a) in &self.attestations {
-                if *e == epoch && validators.contains(a.validator_id.as_str()) {
+                let paid = storage
+                    .deals
+                    .get(deal)
+                    .is_none_or(|d| d.already_paid(provider, epoch));
+                if *e == epoch && !paid && validators.contains(a.validator_id.as_str()) {
                     groups.entry((deal, provider)).or_default().push(a);
                 }
             }
@@ -247,6 +252,7 @@ impl StorageRuntime {
                 execute_at: (epoch + 1) * REWARD_EPOCH_SECONDS,
                 action: ScheduledEventAction::StorageDailySettlement {
                     epoch,
+                    part,
                     attestations,
                     payments,
                 },
@@ -370,6 +376,7 @@ mod tests {
             payments,
             attestations,
             epoch,
+            ..
         } = &event.action
         else {
             panic!()
@@ -384,6 +391,7 @@ mod tests {
                 .unwrap(),
             *payments
         );
+        market.apply_settlement(*epoch, 0, payments, day2).unwrap();
         let done = HashSet::from([event.id.clone()]);
         assert!(
             shared

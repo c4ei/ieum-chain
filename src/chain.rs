@@ -651,8 +651,17 @@ fn apply_system_events(
                     staking.frozen.remove(&from);
                 }
             }
-            ScheduledEventAction::StorageDailySettlement { payments, .. } => {
-                for (provider, amount) in staking.storage.apply_settlement(payments)? {
+            ScheduledEventAction::StorageDailySettlement {
+                epoch,
+                part,
+                payments,
+                ..
+            } => {
+                for (provider, amount) in
+                    staking
+                        .storage
+                        .apply_settlement(*epoch, *part, payments, block_timestamp)?
+                {
                     credit_balance(
                         balances,
                         &provider,
@@ -1337,10 +1346,11 @@ mod accrual_tests {
             .unwrap();
         let share = payments[0].amount;
         let settle = ScheduledEvent {
-            id: crate::storage_market::settlement_event_id(epoch),
+            id: crate::storage_market::settlement_event_id(epoch, 0),
             execute_at: (epoch + 1) * REWARD_EPOCH_SECONDS,
             action: ScheduledEventAction::StorageDailySettlement {
                 epoch,
+                part: 0,
                 attestations,
                 payments,
             },

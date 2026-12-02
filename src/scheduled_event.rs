@@ -86,6 +86,9 @@ pub enum ScheduledEventAction {
     /// 파일 저장(v8): 지난 하루 보관 확인을 3명 이상 받은 replica에 deal 예치금에서 하루 몫을 지급합니다.
     StorageDailySettlement {
         epoch: u64,
+        /// 같은 날의 묶음 번호입니다(replica가 많을 때 나눠 정산).
+        #[serde(default)]
+        part: u32,
         attestations: Vec<crate::storage_market::StorageProofAttestation>,
         payments: Vec<crate::storage_market::StoragePayment>,
     },
@@ -401,10 +404,11 @@ impl ScheduledEvent {
             }
             ScheduledEventAction::StorageDailySettlement {
                 epoch,
+                part,
                 attestations,
                 payments,
             } => {
-                if self.id != crate::storage_market::settlement_event_id(*epoch)
+                if self.id != crate::storage_market::settlement_event_id(*epoch, *part)
                     || payments.is_empty()
                     || attestations.len() > crate::storage_market::MAX_ATTESTATIONS
                     || payments.len() > crate::storage_market::MAX_ATTESTATIONS
