@@ -859,11 +859,31 @@ async fn main() -> Result<(), String> {
         Path::new("data/keys/node_wallet.keystore"),
         Path::new("data/keys/node_wallet.password"),
     )?;
-    rpc.set_reward_address(&reward_wallet.address())?;
+    // 사용자 지갑이 이 PeerId용으로 서명한 연결 파일이 있으면 그 주소로 보상을 받습니다.
+    let reward_link = match ieum_chain::reward_link::RewardLink::load(
+        Path::new(ieum_chain::reward_link::REWARD_LINK_FILE),
+        &peer_id.to_string(),
+    ) {
+        Ok(link) => link,
+        Err(error) => {
+            log_error!("[보상 주소 연결 무시] {error} · 노드 지갑 주소로 받습니다.");
+            None
+        }
+    };
+    let reward_address = reward_link
+        .as_ref()
+        .map(|link| link.reward_address.clone())
+        .unwrap_or_else(|| reward_wallet.address());
+    rpc.set_reward_address(&reward_address)?;
+    rpc.set_reward_identity(
+        &peer_id.to_string(),
+        &reward_wallet.address(),
+        if reward_link.is_some() { "linked" } else { "node-wallet" },
+    )?;
     let reward_registration_bytes =
-        NodeRewardRegistration::bytes_to_sign(&reward_wallet.address(), &peer_id.to_string());
+        NodeRewardRegistration::bytes_to_sign(&reward_address, &peer_id.to_string());
     let local_reward_registration = NodeRewardRegistration {
-        reward_address: reward_wallet.address(),
+        reward_address: reward_address.clone(),
         peer_id: peer_id.to_string(),
         signature_hex: reward_registration_wallet.sign_bytes(&reward_registration_bytes),
         registration_signer: reward_registration_wallet.address(),
@@ -873,7 +893,10 @@ async fn main() -> Result<(), String> {
                 .sign(&reward_registration_bytes)
                 .map_err(|error| format!("노드 보상 등록 서명 실패: {error}"))?,
         ),
-        reward_signature_hex: reward_wallet.sign_bytes(&reward_registration_bytes),
+        reward_signature_hex: match &reward_link {
+            Some(link) => link.reward_signature_hex.clone(),
+            None => reward_wallet.sign_bytes(&reward_registration_bytes),
+        },
     };
     let mut node_reward_registrations = BTreeMap::new();
     node_reward_registrations.insert(
@@ -978,7 +1001,11 @@ async fn main() -> Result<(), String> {
     log_info!("RPC 주소: {}:{}", args.rpc_host, args.rpc_port);
     log_info!("원장 경로: {}", args.rpc_data_dir.display());
     log_info!("목표 블록 생성 간격: {}ms", args.block_time_ms);
-    log_info!("노드 보상 주소: {}", reward_wallet.address());
+    if reward_link.is_some() {
+        log_info!("노드 보상 주소: {} (사용자 지갑 연결)", reward_address);
+    } else {
+        log_info!("노드 보상 주소: {}", reward_address);
+    }
     if is_client {
         log_info!("운영 서버 자동 연결 대상:");
         for peer in &startup_peers {
@@ -2436,10 +2463,26 @@ fn run_account_command(command: AccountCommand) -> Result<(), String> {
     }
 }
 
+const INSTANCE_DIR_ENV: &str = "IEUM_INSTANCE_DIR";
+
 /// 모든 상대 경로를 호출한 셸의 cwd가 아니라 현재 바이너리 인스턴스 기준으로
 /// 해석합니다. 한 서버의 /opt/ieum-node1, node2, node3가 서로의 키와 설정을
 /// 공유하거나 다른 바이너리를 업데이트하지 않게 하는 인스턴스 경계입니다.
 fn use_binary_directory() -> Result<PathBuf, String> {
+    // 지갑 내장 Core: 설치 폴더는 읽기 전용(AppImage·deb)이거나 앱 업데이트로 통째로 바뀌므로(macOS)
+    // 지갑이 넘겨 준 앱 데이터 폴더를 인스턴스 폴더로 씁니다. 서버 노드는 이 값을 쓰지 않습니다.
+    if let Some(directory) = std::env::var_os(INSTANCE_DIR_ENV).filter(|value| !value.is_empty()) {
+        let directory = PathBuf::from(directory);
+        if !directory.is_absolute() {
+            return Err(format!("{INSTANCE_DIR_ENV}는 절대 경로여야 합니다."));
+        }
+        fs::create_dir_all(&directory)
+            .map_err(|error| format!("인스턴스 폴더 생성 실패({}): {error}", directory.display()))?;
+        std::env::set_current_dir(&directory).map_err(|error| {
+            format!("인스턴스 폴더로 이동할 수 없습니다({}): {error}", directory.display())
+        })?;
+        return Ok(directory);
+    }
     let executable = std::env::current_exe()
         .map_err(|error| format!("현재 실행 바이너리 경로 확인 실패: {error}"))?;
     let directory = executable

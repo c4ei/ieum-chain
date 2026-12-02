@@ -28,6 +28,7 @@ pub mod operations;
 pub mod peer_guard;
 pub mod raw_transaction;
 pub mod recovery;
+pub mod reward_link;
 pub mod rpc;
 pub mod scheduled_event;
 pub mod signer;

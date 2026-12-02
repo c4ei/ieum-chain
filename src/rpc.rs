@@ -78,6 +78,9 @@ struct RpcState {
     reachability: &'static str,
     public_address: Option<String>,
     reward_address: Option<String>,
+    local_peer_id: Option<String>,
+    node_wallet_address: Option<String>,
+    reward_address_source: &'static str,
     sync_current: u64,
     sync_highest: u64,
     sync_active: bool,
@@ -349,6 +352,23 @@ impl RpcNodeHandle {
             .map_err(|_| "RPC 상태 쓰기 잠금이 손상되었습니다.".into())
     }
 
+    /// 지갑이 보상 연결 메시지를 만들 때 쓰는 PeerId와 현재 보상 주소 출처입니다.
+    pub fn set_reward_identity(
+        &self,
+        peer_id: &str,
+        node_wallet_address: &str,
+        source: &'static str,
+    ) -> Result<(), String> {
+        self.state
+            .write()
+            .map(|mut state| {
+                state.local_peer_id = Some(peer_id.to_string());
+                state.node_wallet_address = Some(node_wallet_address.to_string());
+                state.reward_address_source = source;
+            })
+            .map_err(|_| "RPC 상태 쓰기 잠금이 손상되었습니다.".into())
+    }
+
     pub fn set_peer_count(&self, count: usize) -> Result<(), String> {
         self.state
             .write()
@@ -553,6 +573,9 @@ impl RpcServer {
                 reachability: "unknown",
                 public_address: None,
                 reward_address: None,
+                local_peer_id: None,
+                node_wallet_address: None,
+                reward_address_source: "node-wallet",
                 sync_current: initial_height,
                 sync_highest: initial_height,
                 sync_active: false,
@@ -1562,7 +1585,10 @@ fn dispatch(
                 "uptimeSeconds": state.started_at.elapsed().as_secs(),
                 "reachability": state.reachability,
                 "publicAddress": state.public_address,
-                "rewardAddress": state.reward_address
+                "rewardAddress": state.reward_address,
+                "rewardAddressSource": state.reward_address_source,
+                "nodeWalletAddress": state.node_wallet_address,
+                "peerId": state.local_peer_id
             }))
         }
         "ieum_peerInfo" => {
@@ -3104,6 +3130,21 @@ mod tests {
         assert_eq!(
             status["rewardAddress"],
             "0x1111111111111111111111111111111111111111"
+        );
+        assert_eq!(status["rewardAddressSource"], "node-wallet");
+        handle
+            .set_reward_identity(
+                "12D3KooWExamplePeer",
+                "0x2222222222222222222222222222222222222222",
+                "linked",
+            )
+            .unwrap();
+        let status = dispatch(&server.state, "ieum_nodeStatus", &[]).unwrap();
+        assert_eq!(status["peerId"], "12D3KooWExamplePeer");
+        assert_eq!(status["rewardAddressSource"], "linked");
+        assert_eq!(
+            status["nodeWalletAddress"],
+            "0x2222222222222222222222222222222222222222"
         );
     }
 

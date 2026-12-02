@@ -338,6 +338,12 @@ secp256k1 계정 주소를 사용합니다. v0.21.12부터 상대경로는 항�
 `data/keys/node_wallet.keystore`로 서명한 뒤 거래를 제출합니다. 다른 RPC 포트는
 `--rpc-port`로 지정합니다. `--amount all`은 수수료를 뺀 전액을 보냅니다.
 
+v1.0.20.0부터 노드 보상을 내 지갑 주소로 받을 수 있습니다. Normal 지갑의 **내 노드 → 내 지갑으로 받기**가
+지갑 개인키로 `ieum-node-reward-registration-v1:{소문자 주소}:{PeerId}`에 서명해
+`data/keys/reward_link.json`을 만들고 Core를 다시 시작합니다. Core는 시작할 때 서명과 PeerId를 확인하고,
+틀리면 오류만 남긴 채 `node_wallet.keystore` 주소로 받습니다. 파일을 지우면 노드 지갑으로 돌아갑니다.
+노드 지갑에 쌓인 잠긴 적립은 옮겨지지 않습니다. `reward address`/`reward send`는 계속 노드 지갑을 다룹니다.
+
 CLI와 `personal_newAccount`/`personal_importRawKey` RPC는 동일한
 `data/keystore`를 사용합니다. v0.21.11부터 새 파일은
 `UTC--timestamp--주소` 형식으로 계정별 누적되며 기존 `주소.json`도 계속 읽습니다.
