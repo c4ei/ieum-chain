@@ -112,7 +112,58 @@ fn decode_action(to: &[u8], data: &[u8]) -> Result<TransactionAction, String> {
             recipient: v.to_ascii_lowercase(),
         });
     }
+    if let Some(action) = decode_storage(text)? {
+        return Ok(action);
+    }
     Err("지원하지 않는 스테이킹 calldata입니다.".into())
+}
+
+/// 파일 저장 calldata(프로토콜 v8)입니다. 활성화 여부는 RPC와 블록 검증에서 따로 막습니다.
+fn decode_storage(text: &str) -> Result<Option<TransactionAction>, String> {
+    use crate::storage_market::{validate_address, validate_group};
+    let number = |v: &str| {
+        v.parse::<u64>()
+            .map_err(|_| "저장 calldata 숫자가 올바르지 않습니다.".to_string())
+    };
+    if text == "storage-exit" {
+        return Ok(Some(TransactionAction::StorageExit));
+    }
+    if let Some(rest) = text.strip_prefix("storage-register:") {
+        let (capacity, group) = rest
+            .split_once(':')
+            .ok_or("storage-register:<GiB>:<group> 형식이어야 합니다.")?;
+        validate_group(group)?;
+        return Ok(Some(TransactionAction::StorageRegister {
+            capacity_gib: number(capacity)?,
+            network_group: group.into(),
+        }));
+    }
+    if let Some(rest) = text.strip_prefix("storage-deal:") {
+        let parts: Vec<_> = rest.split(':').collect();
+        let [root, size, days, replicas] = parts[..] else {
+            return Err("storage-deal:<root>:<bytes>:<days>:<a,b,c> 형식이어야 합니다.".into());
+        };
+        let replicas: Vec<String> = replicas
+            .split(',')
+            .map(|r| r.to_ascii_lowercase())
+            .collect();
+        for replica in &replicas {
+            validate_address(replica)?;
+        }
+        let days = u32::try_from(number(days)?).map_err(|_| "deal 기간이 너무 깁니다.")?;
+        return Ok(Some(TransactionAction::StorageDeal {
+            merkle_root: root.to_ascii_lowercase(),
+            size_bytes: number(size)?,
+            days,
+            replicas,
+        }));
+    }
+    if let Some(id) = text.strip_prefix("storage-refund:") {
+        return Ok(Some(TransactionAction::StorageRefund {
+            deal_id: id.to_ascii_lowercase(),
+        }));
+    }
+    Ok(None)
 }
 
 pub fn verify_embedded(transaction: &Transaction, expected_chain_id: u64) -> Result<(), String> {
@@ -437,6 +488,36 @@ mod tests {
 
     fn signed_raw(to: [u8; 20], amount: u128, data: &[u8], chain_id: u64) -> String {
         sign_legacy_for_test([1; 32], to, amount, data, chain_id, 0, 1, 50_000)
+    }
+
+    #[test]
+    fn storage_calldata_decodes() {
+        let a = format!("0x{}", "a".repeat(40));
+        let deal = format!("storage-deal:{}:10:30:{a},{a},{a}", "C".repeat(64));
+        match decode_storage(&deal).unwrap() {
+            Some(TransactionAction::StorageDeal {
+                merkle_root,
+                replicas,
+                days,
+                ..
+            }) => {
+                assert_eq!(merkle_root, "c".repeat(64));
+                assert_eq!((replicas.len(), days), (3, 30));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            decode_storage("storage-register:100:0123456789abcdef")
+                .unwrap()
+                .is_some()
+        );
+        assert!(decode_storage("storage-register:100:10.0.0").is_err());
+        assert!(decode_storage("storage-deal:1:2").is_err());
+        assert_eq!(
+            decode_storage("storage-exit").unwrap(),
+            Some(TransactionAction::StorageExit)
+        );
+        assert_eq!(decode_storage("claim").unwrap(), None);
     }
 
     #[test]

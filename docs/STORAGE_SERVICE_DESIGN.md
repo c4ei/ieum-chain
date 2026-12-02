@@ -136,6 +136,26 @@ Wallet이 제공자 중 아무 곳에서 조각을 받고 root로 검증한 뒤 
 | S5b | 지정 공유, 가까운 네트워크(LAN) 우선 다운로드, 받은 사람의 시드 공유(기본 꺼짐) (10절) | wallet, storage | 없음 |
 | S6 | 메인넷 활성화: 업그레이드 높이 공지 뒤 검증자 업그레이드 | chain | 검증자 버전 업 필요 |
 
+## 8.1 S2a 구현 (프로토콜 v8, 기본 꺼짐)
+
+`config/upgrades.json`에 `protocol_version: 8` 항목이 없으면 아래 거래는 RPC 제출과 블록 검증에서 모두 거절된다. 저장 장부는 비어 있으면 직렬화하지 않으므로 기존 state root도 바뀌지 않는다.
+
+거래는 스테이킹 시스템 주소(`0x…021004`)로 보내는 UTF-8 calldata다.
+
+| calldata | amount | 동작 |
+|---|---|---|
+| `storage-register:<GiB>:<group16hex>` | 담보 ≥ 요구 담보 | 제공자 등록. 용량 100 GiB 이상, group은 대역 해시 |
+| `storage-deal:<root64hex>:<bytes>:<days>:<a>,<b>,<c>` | 가격과 정확히 같게 | 3곳(서로 다른 group, 주인 제외)에 용량 예약, 예치금 잠금 |
+| `storage-refund:<deal_id>` | 0 | 기간이 끝난 deal의 남은 예치금 환불, 용량 해제 |
+| `storage-exit` | 0 | 보관 중인 deal이 없을 때 담보 반환 |
+
+- 요구 담보 = 100 IEUM ÷ 2^(반감 횟수), 최소 1 IEUM. 반감기는 노드 보상과 같은 1년 주기다. 이미 잠근 담보는 그대로 둔다.
+- 가격 = ⌈크기/GiB⌉ × 일수 × (IEUM/3000) × 3. 약 1 GiB·30일당 0.01 IEUM(replica당).
+- `deal_id` = sha256(`ieum-storage-deal-v1:` ‖ 주인 ‖ root ‖ nonce).
+- 조회: `ieum_storageMarket [주소]`.
+- 담보와 예치금은 총발행량 확인에 포함한다.
+- S2b에서 검증자 확인 서명과 하루 정산(예치금 → 제공자)을 붙인다.
+
 ## 9. 열린 결정
 
 1. 체인 모듈을 네이티브(Rust, 기존 정산과 같은 방식)로 할지, EVM 탑재 뒤 컨트랙트로 할지. 초안은 네이티브. 증명 확인이 검증자 P2P 작업이라 컨트랙트만으로는 안 됨.

@@ -22,6 +22,24 @@ pub enum TransactionAction {
     GrantAccrual {
         recipient: Address,
     },
+    /// 저장 제공자 등록(프로토콜 v8). amount 전부를 담보로 잠급니다.
+    StorageRegister {
+        capacity_gib: u64,
+        network_group: String,
+    },
+    /// 파일 보관 계약(프로토콜 v8). amount는 크기×기간×3 가격과 같아야 합니다.
+    StorageDeal {
+        merkle_root: String,
+        size_bytes: u64,
+        days: u32,
+        replicas: Vec<Address>,
+    },
+    /// 기간이 끝난 deal의 남은 예치금을 돌려받습니다(프로토콜 v8).
+    StorageRefund {
+        deal_id: String,
+    },
+    /// 보관 중인 deal이 없는 제공자가 담보를 돌려받고 나갑니다(프로토콜 v8).
+    StorageExit,
 }
 
 /// 사용자가 서명해 네트워크에 제출하는 가장 기본적인 코인 송금 거래입니다.
@@ -45,6 +63,15 @@ impl TransactionAction {
     pub fn is_transfer(&self) -> bool {
         matches!(self, Self::Transfer)
     }
+    pub fn is_storage(&self) -> bool {
+        matches!(
+            self,
+            Self::StorageRegister { .. }
+                | Self::StorageDeal { .. }
+                | Self::StorageRefund { .. }
+                | Self::StorageExit
+        )
+    }
     fn consensus_bytes(&self) -> Vec<u8> {
         match self {
             Self::Transfer => vec![0],
@@ -65,6 +92,37 @@ impl TransactionAction {
                 push_text(&mut out, recipient);
                 out
             }
+            Self::StorageRegister {
+                capacity_gib,
+                network_group,
+            } => {
+                let mut out = vec![6];
+                out.extend_from_slice(&capacity_gib.to_be_bytes());
+                push_text(&mut out, network_group);
+                out
+            }
+            Self::StorageDeal {
+                merkle_root,
+                size_bytes,
+                days,
+                replicas,
+            } => {
+                let mut out = vec![7];
+                push_text(&mut out, merkle_root);
+                out.extend_from_slice(&size_bytes.to_be_bytes());
+                out.extend_from_slice(&days.to_be_bytes());
+                out.extend_from_slice(&(replicas.len() as u64).to_be_bytes());
+                for replica in replicas {
+                    push_text(&mut out, replica);
+                }
+                out
+            }
+            Self::StorageRefund { deal_id } => {
+                let mut out = vec![8];
+                push_text(&mut out, deal_id);
+                out
+            }
+            Self::StorageExit => vec![9],
         }
     }
 }

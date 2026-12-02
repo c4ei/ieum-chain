@@ -55,6 +55,12 @@ pub struct StakingState {
     /// 해킹 피해 대응용 계정 동결(v6). 동결된 주소는 거래를 보낼 수 없고 받기만 합니다.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub frozen: BTreeMap<Address, FreezeRecord>,
+    /// 파일 저장 시장(프로토콜 v8). 비어 있으면 직렬화하지 않아 기존 상태 해시가 그대로입니다.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::storage_market::StorageState::is_empty"
+    )]
+    pub storage: crate::storage_market::StorageState,
 }
 
 /// 동결 기록입니다. 복구는 frozen_at + 공개 유예 이후, expires_at 이전에만 할 수 있습니다.
