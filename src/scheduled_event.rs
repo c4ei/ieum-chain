@@ -83,6 +83,12 @@ pub enum ScheduledEventAction {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         expired: Vec<EventPayment>,
     },
+    /// 파일 저장(v8): 지난 하루 보관 확인을 3명 이상 받은 replica에 deal 예치금에서 하루 몫을 지급합니다.
+    StorageDailySettlement {
+        epoch: u64,
+        attestations: Vec<crate::storage_market::StorageProofAttestation>,
+        payments: Vec<crate::storage_market::StoragePayment>,
+    },
     /// 해킹 피해 대응(v6): 해커 주소를 동결합니다. 모든 검증자 events 파일에 같은 내용이 있어야 확정됩니다.
     AccountFreeze {
         case_id: String,
@@ -390,6 +396,24 @@ impl ScheduledEvent {
                     if payment.amount == 0 {
                         return Err("공개 노드 일일 보상액은 0보다 커야 합니다.".into());
                     }
+                }
+                return Ok(());
+            }
+            ScheduledEventAction::StorageDailySettlement {
+                epoch,
+                attestations,
+                payments,
+            } => {
+                if self.id != crate::storage_market::settlement_event_id(*epoch)
+                    || payments.is_empty()
+                    || attestations.len() > crate::storage_market::MAX_ATTESTATIONS
+                    || payments.len() > crate::storage_market::MAX_ATTESTATIONS
+                    || payments.iter().any(|payment| payment.amount == 0)
+                {
+                    return Err("파일 저장 정산 이벤트가 올바르지 않습니다.".into());
+                }
+                for attestation in attestations {
+                    attestation.verify()?;
                 }
                 return Ok(());
             }

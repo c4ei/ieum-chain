@@ -950,7 +950,13 @@ impl ConsensusRuntime {
             );
         }
         if protocol < crate::storage_market::STORAGE_PROTOCOL_VERSION
-            && block.transactions.iter().any(|tx| tx.action.is_storage())
+            && (block.transactions.iter().any(|tx| tx.action.is_storage())
+                || block.system_events.iter().any(|event| {
+                    matches!(
+                        &event.action,
+                        crate::scheduled_event::ScheduledEventAction::StorageDailySettlement { .. }
+                    )
+                }))
         {
             return Err(
                 "파일 저장 거래는 프로토콜 v8 활성화 높이 이전에 사용할 수 없습니다.".into(),
@@ -979,6 +985,7 @@ impl ConsensusRuntime {
                         | crate::scheduled_event::ScheduledEventAction::DoubleVoteSlash { .. }
                         | crate::scheduled_event::ScheduledEventAction::DelegationDailyReward { .. }
                         | crate::scheduled_event::ScheduledEventAction::NodeServiceDailyReward { .. }
+                        | crate::scheduled_event::ScheduledEventAction::StorageDailySettlement { .. }
                 )
             })
             .cloned()
@@ -1134,6 +1141,26 @@ impl ConsensusRuntime {
                                 .into(),
                         );
                     }
+                }
+                crate::scheduled_event::ScheduledEventAction::StorageDailySettlement {
+                    epoch,
+                    attestations,
+                    payments,
+                } if event.id == crate::storage_market::settlement_event_id(*epoch) => {
+                    let active: HashSet<&str> =
+                        self.validators.iter().map(|v| v.id.as_str()).collect();
+                    let expected = self.chain.staking().storage.calculate_settlement(
+                        *epoch,
+                        block.timestamp / crate::node_emission::REWARD_EPOCH_SECONDS,
+                        attestations,
+                        &active,
+                    )?;
+                    if payments != &expected {
+                        return Err("파일 저장 정산이 확인 서명 계산과 일치하지 않습니다.".into());
+                    }
+                }
+                crate::scheduled_event::ScheduledEventAction::StorageDailySettlement { .. } => {
+                    return Err("파일 저장 정산 이벤트 ID가 올바르지 않습니다.".into());
                 }
                 crate::scheduled_event::ScheduledEventAction::BootstrapValidatorReward {
                     ..

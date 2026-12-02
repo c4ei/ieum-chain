@@ -5,7 +5,7 @@ use crate::model::Address;
 use crate::node_emission::{HALVING_SECONDS, IEUM, REWARD_ACTIVATION_UNIX, REWARD_EPOCH_SECONDS};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub const STORAGE_PROTOCOL_VERSION: u32 = 8;
 pub const GIB: u64 = 1 << 30;
@@ -20,6 +20,59 @@ pub const MAX_DEAL_BYTES: u64 = 64 * GIB;
 pub const MAX_DEAL_DAYS: u32 = 3_650;
 /// replica 하나, 1 GiB, 하루 가격입니다(약 1 GiB·30일당 0.01 IEUM).
 pub const PRICE_PER_GIB_DAY: u128 = IEUM / 3_000;
+/// 하루 보관 확인에 필요한 서로 다른 검증자 수입니다.
+pub const STORAGE_MIN_ATTESTERS: usize = 3;
+/// 마지막 날 정산이 들어올 시간을 남기고 환불합니다.
+pub const REFUND_GRACE_SECONDS: u64 = 2 * REWARD_EPOCH_SECONDS;
+pub const MAX_ATTESTATIONS: usize = 10_000;
+
+/// 검증자가 제공자에게 무작위 조각을 받아 Merkle 증명을 확인한 결과입니다.
+/// 조각 번호는 검증자가 확인 시점에 무작위로 고르므로 제공자가 미리 알 수 없습니다.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StorageProofAttestation {
+    pub deal_id: String,
+    pub provider: Address,
+    pub epoch: u64,
+    pub chunk_index: u64,
+    pub passed: bool,
+    pub validator_id: String,
+    pub signature_hex: String,
+}
+
+impl StorageProofAttestation {
+    pub fn bytes_to_sign(&self) -> Vec<u8> {
+        format!(
+            "ieum-storage-proof-v1:{}:{}:{}:{}:{}:{}",
+            self.deal_id,
+            self.provider,
+            self.epoch,
+            self.chunk_index,
+            self.passed,
+            self.validator_id
+        )
+        .into_bytes()
+    }
+
+    pub fn verify(&self) -> Result<(), String> {
+        crate::wallet::verify_signature(
+            &self.validator_id,
+            &self.bytes_to_sign(),
+            &self.signature_hex,
+        )
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StoragePayment {
+    pub deal_id: String,
+    pub provider: Address,
+    #[serde(with = "crate::model::decimal_u128")]
+    pub amount: u128,
+}
+
+pub fn settlement_event_id(epoch: u64) -> String {
+    format!("ieum-storage-settle-v1-{epoch}")
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StorageProvider {
@@ -243,8 +296,8 @@ impl StorageState {
         if deal.owner != owner {
             return Err("deal 주인만 환불받을 수 있습니다.".into());
         }
-        if timestamp < deal.end_at {
-            return Err("deal 기간이 끝난 뒤에 환불받을 수 있습니다.".into());
+        if timestamp < deal.end_at.saturating_add(REFUND_GRACE_SECONDS) {
+            return Err("deal 기간이 끝나고 2일 뒤에 환불받을 수 있습니다.".into());
         }
         let deal = self.deals.remove(deal_id).ok_or("없는 deal입니다.")?;
         for replica in &deal.replicas {
@@ -253,6 +306,90 @@ impl StorageState {
             }
         }
         Ok(deal.escrow)
+    }
+
+    /// 지난 하루(epoch)의 확인 서명으로 replica별 하루 몫을 계산합니다. 모든 검증자가 같은 결과를 내야 합니다.
+    /// 검증자 3명 이상이 통과로 서명한 replica만 받고, 실패한 날 몫은 예치금에 남습니다.
+    pub fn calculate_settlement(
+        &self,
+        epoch: u64,
+        current_epoch: u64,
+        attestations: &[StorageProofAttestation],
+        validators: &HashSet<&str>,
+    ) -> Result<Vec<StoragePayment>, String> {
+        if epoch >= current_epoch {
+            return Err("저장 정산은 지난 날짜만 할 수 있습니다.".into());
+        }
+        if attestations.len() > MAX_ATTESTATIONS {
+            return Err("저장 확인 서명이 너무 많습니다.".into());
+        }
+        let mut seen = HashSet::new();
+        let mut passed = BTreeMap::<(&str, &str), usize>::new();
+        for item in attestations {
+            item.verify()?;
+            if !seen.insert((&item.deal_id, &item.provider, &item.validator_id)) {
+                return Err("같은 검증자의 저장 확인 서명이 겹칩니다.".into());
+            }
+            let Some(deal) = self.deals.get(&item.deal_id) else {
+                continue;
+            };
+            if item.epoch != epoch
+                || !item.passed
+                || !validators.contains(item.validator_id.as_str())
+                || !deal.replicas.contains(&item.provider)
+                || item.chunk_index >= deal.chunk_count
+            {
+                continue;
+            }
+            *passed.entry((&item.deal_id, &item.provider)).or_default() += 1;
+        }
+        let mut remaining = BTreeMap::<&str, u128>::new();
+        let mut payments = Vec::new();
+        for ((deal_id, provider), count) in passed {
+            let deal = &self.deals[deal_id];
+            let start = deal.start_at / REWARD_EPOCH_SECONDS;
+            let end = deal.end_at / REWARD_EPOCH_SECONDS;
+            if count < STORAGE_MIN_ATTESTERS || !(start..end).contains(&epoch) {
+                continue;
+            }
+            let left = remaining.entry(deal_id).or_insert(deal.escrow);
+            let share = u128::from(gib_ceil(deal.size_bytes))
+                .saturating_mul(deal.price_per_gib_day)
+                .min(*left);
+            if share == 0 {
+                continue;
+            }
+            *left -= share;
+            payments.push(StoragePayment {
+                deal_id: deal_id.to_string(),
+                provider: provider.to_string(),
+                amount: share,
+            });
+        }
+        Ok(payments)
+    }
+
+    /// 정산 몫을 예치금에서 빼고 (받을 주소, 금액)을 돌려줍니다.
+    pub fn apply_settlement(
+        &mut self,
+        payments: &[StoragePayment],
+    ) -> Result<Vec<(Address, u128)>, String> {
+        let mut credits = Vec::with_capacity(payments.len());
+        for payment in payments {
+            let deal = self
+                .deals
+                .get_mut(&payment.deal_id)
+                .ok_or("정산할 deal이 없습니다.")?;
+            if !deal.replicas.contains(&payment.provider) {
+                return Err("deal의 제공자가 아닙니다.".into());
+            }
+            deal.escrow = deal
+                .escrow
+                .checked_sub(payment.amount)
+                .ok_or("deal 예치금보다 많이 정산할 수 없습니다.")?;
+            credits.push((payment.provider.clone(), payment.amount));
+        }
+        Ok(credits)
     }
 }
 
@@ -307,9 +444,9 @@ mod tests {
         assert_eq!(s.providers[&addr('a')].used_bytes, GIB + 1);
         assert_eq!(s.total_locked(), 300 * IEUM + price);
         assert!(s.exit(&addr('a')).is_err());
-        assert!(s.refund(&addr('e'), &id, t + 29 * DAY).is_err());
-        assert!(s.refund(&addr('a'), &id, t + 30 * DAY).is_err());
-        assert_eq!(s.refund(&addr('e'), &id, t + 30 * DAY).unwrap(), price);
+        assert!(s.refund(&addr('e'), &id, t + 31 * DAY).is_err());
+        assert!(s.refund(&addr('a'), &id, t + 32 * DAY).is_err());
+        assert_eq!(s.refund(&addr('e'), &id, t + 32 * DAY).unwrap(), price);
         assert_eq!(s.exit(&addr('a')).unwrap(), 100 * IEUM);
         assert_eq!(s.total_locked(), 200 * IEUM);
     }
@@ -351,5 +488,97 @@ mod tests {
             .is_ok()
         );
         assert!(StorageState::default().is_empty());
+    }
+
+    #[test]
+    fn settlement_pays_only_replicas_with_three_passes() {
+        use crate::wallet::Wallet;
+        let validators: Vec<_> = (1..=4u8).map(|i| Wallet::from_seed([i; 32])).collect();
+        let ids: Vec<String> = validators.iter().map(|w| w.address()).collect();
+        let active: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut s = StorageState::default();
+        let t = REWARD_ACTIVATION_UNIX;
+        for c in ['a', 'b', 'c'] {
+            s.register(&addr(c), 100 * IEUM, 100, &group(c), t).unwrap();
+        }
+        let reps = vec![addr('a'), addr('b'), addr('c')];
+        let price = deal_price(10, 2).unwrap();
+        let id = s
+            .open_deal(&addr('e'), 0, price, &"2".repeat(64), 10, 2, &reps, t)
+            .unwrap();
+        let epoch = t / DAY;
+        let att = |w: &Wallet, provider: char, passed: bool| {
+            let mut a = StorageProofAttestation {
+                deal_id: id.clone(),
+                provider: addr(provider),
+                epoch,
+                chunk_index: 0,
+                passed,
+                validator_id: w.address(),
+                signature_hex: String::new(),
+            };
+            a.signature_hex = w.sign_bytes(&a.bytes_to_sign());
+            a
+        };
+        let mut list = Vec::new();
+        for w in &validators[..3] {
+            list.push(att(w, 'a', true));
+        }
+        list.push(att(&validators[0], 'b', true));
+        list.push(att(&validators[1], 'b', true));
+        list.push(att(&validators[2], 'b', false));
+        assert!(
+            s.calculate_settlement(epoch, epoch, &list, &active)
+                .is_err(),
+            "오늘은 정산 불가"
+        );
+        let pay = s
+            .calculate_settlement(epoch, epoch + 1, &list, &active)
+            .unwrap();
+        assert_eq!(pay.len(), 1);
+        assert_eq!(
+            (pay[0].provider.clone(), pay[0].amount),
+            (addr('a'), PRICE_PER_GIB_DAY)
+        );
+        let mut dup = list.clone();
+        dup.push(list[0].clone());
+        assert!(
+            s.calculate_settlement(epoch, epoch + 1, &dup, &active)
+                .is_err()
+        );
+        let mut forged = list.clone();
+        forged[0].passed = false;
+        assert!(
+            s.calculate_settlement(epoch, epoch + 1, &forged, &active)
+                .is_err()
+        );
+        let outsider: HashSet<&str> = ids[1..].iter().map(String::as_str).collect();
+        assert!(
+            s.calculate_settlement(epoch, epoch + 1, &list, &outsider)
+                .unwrap()
+                .is_empty()
+        );
+        let credits = s.apply_settlement(&pay).unwrap();
+        assert_eq!(credits, vec![(addr('a'), PRICE_PER_GIB_DAY)]);
+        assert_eq!(s.deals[&id].escrow, price - PRICE_PER_GIB_DAY);
+        // 기간 밖 날짜는 지급하지 않습니다.
+        let late: Vec<_> = list
+            .iter()
+            .map(|a| {
+                let mut a = a.clone();
+                a.epoch = epoch + 2;
+                let w = validators
+                    .iter()
+                    .find(|w| w.address() == a.validator_id)
+                    .unwrap();
+                a.signature_hex = w.sign_bytes(&a.bytes_to_sign());
+                a
+            })
+            .collect();
+        assert!(
+            s.calculate_settlement(epoch + 2, epoch + 3, &late, &active)
+                .unwrap()
+                .is_empty()
+        );
     }
 }
