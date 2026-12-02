@@ -1,7 +1,6 @@
 //! 제공자 간·검증자↔제공자 조각 전송(S1b). 표준 TCP + 길이 접두 JSON 프레임.
 //! 목록 조회는 없다: root를 아는 사람만 해당 파일 조각을 요청할 수 있다.
 
-use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
 use std::path::Path;
@@ -183,35 +182,15 @@ pub fn remote_verify(
     verify_response(&root, size_bytes, index, &response)
 }
 
-/// 조각마다 root에 대해 검증하며 받는다. 하나라도 틀리면 임시 파일을 지우고 실패한다.
+/// 제공자 한 곳에서 받는다. 여러 곳·이어받기는 `fetch::download`.
 pub fn download(addr: &str, root_hex: &str, target: &Path) -> Result<Manifest, String> {
-    let root = parse_hash(root_hex)?;
-    let mut client = Client::connect(addr)?;
-    let manifest = client.manifest(root_hex)?;
-    let partial = target.with_extension("part");
-    let result = (|| {
-        let mut output = File::create(&partial).map_err(|e| format!("출력 파일 실패: {e}"))?;
-        for index in 0..manifest.chunk_count {
-            let response = client.chunk(root_hex, index)?;
-            verify_response(&root, manifest.size_bytes, index, &response)
-                .map_err(|e| format!("조각 {index} 검증 실패: {e}"))?;
-            let chunk = hex::decode(&response.chunk_hex).map_err(|e| e.to_string())?;
-            output
-                .write_all(&chunk)
-                .map_err(|e| format!("쓰기 실패: {e}"))?;
-        }
-        output.sync_all().map_err(|e| e.to_string())?;
-        fs::rename(&partial, target).map_err(|e| format!("파일 이동 실패: {e}"))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&partial);
-    }
-    result.map(|_| manifest)
+    crate::fetch::download(&[addr.to_string()], root_hex, target, 1).map(|r| r.manifest)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::path::PathBuf;
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -254,7 +233,7 @@ mod tests {
         let (addr, manifest) = start(&dir, 1000);
         let unknown = "ab".repeat(32);
         assert!(download(&addr, &unknown, &dir.join("x.bin")).is_err());
-        assert!(!dir.join("x.part").exists());
+        assert!(!dir.join("x.bin.part").exists());
         assert!(remote_verify(&addr, &manifest.root_hex, manifest.size_bytes, 5).is_err());
         let mut client = Client::connect(&addr).unwrap();
         assert!(client.chunk("../../etc", 0).is_err());
