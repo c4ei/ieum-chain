@@ -878,7 +878,11 @@ async fn main() -> Result<(), String> {
     rpc.set_reward_identity(
         &peer_id.to_string(),
         &reward_wallet.address(),
-        if reward_link.is_some() { "linked" } else { "node-wallet" },
+        if reward_link.is_some() {
+            "linked"
+        } else {
+            "node-wallet"
+        },
     )?;
     let reward_registration_bytes =
         NodeRewardRegistration::bytes_to_sign(&reward_address, &peer_id.to_string());
@@ -2476,10 +2480,14 @@ fn use_binary_directory() -> Result<PathBuf, String> {
         if !directory.is_absolute() {
             return Err(format!("{INSTANCE_DIR_ENV}는 절대 경로여야 합니다."));
         }
-        fs::create_dir_all(&directory)
-            .map_err(|error| format!("인스턴스 폴더 생성 실패({}): {error}", directory.display()))?;
+        fs::create_dir_all(&directory).map_err(|error| {
+            format!("인스턴스 폴더 생성 실패({}): {error}", directory.display())
+        })?;
         std::env::set_current_dir(&directory).map_err(|error| {
-            format!("인스턴스 폴더로 이동할 수 없습니다({}): {error}", directory.display())
+            format!(
+                "인스턴스 폴더로 이동할 수 없습니다({}): {error}",
+                directory.display()
+            )
         })?;
         return Ok(directory);
     }

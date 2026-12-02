@@ -73,7 +73,8 @@ mod tests {
     fn signed(wallet: &AccountWallet, peer_id: &str) -> RewardLink {
         let reward_address = wallet.address();
         RewardLink {
-            reward_signature_hex: wallet.sign_bytes(&registration_message(&reward_address, peer_id)),
+            reward_signature_hex: wallet
+                .sign_bytes(&registration_message(&reward_address, peer_id)),
             reward_address,
             peer_id: peer_id.into(),
         }
@@ -118,7 +119,11 @@ mod tests {
         std::fs::write(&path, serde_json::to_string(&link).unwrap()).unwrap();
         assert_eq!(RewardLink::load(&path, PEER).unwrap(), Some(link));
 
-        std::fs::write(&path, r#"{"rewardAddress":"0x1","peerId":"x","rewardSignatureHex":"","extra":1}"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"rewardAddress":"0x1","peerId":"x","rewardSignatureHex":"","extra":1}"#,
+        )
+        .unwrap();
         assert!(RewardLink::load(&path, PEER).is_err());
         std::fs::write(&path, vec![b' '; 5000]).unwrap();
         assert!(RewardLink::load(&path, PEER).is_err());
