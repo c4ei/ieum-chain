@@ -364,6 +364,11 @@ struct NodeArgs {
     #[arg(long, default_value_t = 2_097_152)]
     max_message_bytes: usize,
 
+    /// 파일 저장 제공자 모드(기본 꺼짐). ieum-storage 보관 폴더를 주면 검증자의 블록 확인에 답합니다.
+    /// 메인 노드(검증자 모드)에서는 켤 수 없습니다.
+    #[arg(long = "storage-provide")]
+    storage_provide: Option<PathBuf>,
+
     /// 확정 블록 사이의 최소 목표 간격(ms). 100ms~15000ms, 기본 5초입니다.
     #[arg(long, default_value_t = 5_000, value_parser = parse_block_time_ms)]
     block_time_ms: u64,
@@ -481,6 +486,7 @@ fn default_node_args() -> NodeArgs {
         git_action_test: false,
         port: 7001,
         max_message_bytes: 2_097_152,
+        storage_provide: None,
         block_time_ms: 5_000,
         rpc_port: 8989,
         rpc_host: IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -760,6 +766,15 @@ async fn main() -> Result<(), String> {
         .into_iter()
         .filter(|address| multiaddr_peer_id(address).as_ref() != Some(&local_peer_id))
         .collect();
+    if args.storage_provide.is_some() && !is_client {
+        return Err("메인 노드(검증자 모드)에서는 파일 저장 제공자 모드를 켤 수 없습니다.".into());
+    }
+    if let Some(dir) = &args.storage_provide {
+        log_info!(
+            "[파일 저장 제공자] 보관 폴더 {}에서 블록 확인에 답합니다.",
+            dir.display()
+        );
+    }
     let config = NetworkConfig {
         listen_port: args.port,
         loopback_only: args.git_action_test,
@@ -771,6 +786,7 @@ async fn main() -> Result<(), String> {
         // 릴레이 예약과 NAT 뒤 노드의 연결이 유휴 구간에도 유지되도록 한다.
         idle_timeout: Duration::from_secs(120),
         ban_duration: Duration::from_secs(10 * 60),
+        storage_dir: args.storage_provide.clone(),
     };
     let startup_peers = config.bootstrap_peers.clone();
     let (peer_id, commands, mut events) = P2pNode::new(config).run().await?;

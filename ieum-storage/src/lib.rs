@@ -8,3 +8,5 @@ pub mod net;
 pub mod store;
 
 pub const CHUNK_SIZE: usize = 1024 * 1024;
+/// 확인용 블록 크기. 조각 하나에 256개.
+pub const BLOCK_SIZE: usize = 4 * 1024;

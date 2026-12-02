@@ -2618,6 +2618,7 @@ dependencies = [
  "ed25519-dalek",
  "futures",
  "hex",
+ "ieum-storage",
  "k256",
  "libp2p",
  "rand_core 0.6.4",
@@ -2628,6 +2629,16 @@ dependencies = [
  "sha3 0.10.9",
  "tokio",
  "zstd",
+]
+
+[[package]]
+name = "ieum-storage"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

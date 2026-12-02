@@ -32,6 +32,8 @@ pub const CONSENSUS_TOPIC: &str = "ieum-chain/consensus/2";
 pub const SYNC_TOPIC: &str = "ieum-chain/sync/2";
 pub const COMMUNICATION_PROTOCOL: &str = "/ieum-chain/communication/1";
 pub const SYNC_PROTOCOL: &str = "/ieum-chain/sync/1";
+/// 파일 저장 보관 확인(v8). 제공자 모드 노드만 답하고 메인 노드(검증자)는 묻기만 합니다.
+pub const STORAGE_PROOF_PROTOCOL: &str = "/ieum/storage-proof/1";
 // The suffix is one binary framing-version byte, not the four text bytes "\x01".
 const COMPRESSED_WIRE_MAGIC: &[u8; 6] = b"IEUMZ\x01";
 const COMPRESSION_THRESHOLD_BYTES: usize = 1_024;
@@ -172,6 +174,8 @@ pub struct NetworkConfig {
     pub max_message_bytes: usize,
     pub idle_timeout: Duration,
     pub ban_duration: Duration,
+    /// 파일 저장 제공자 모드 보관 폴더입니다. 검증자 노드에서는 항상 None이어야 합니다.
+    pub storage_dir: Option<PathBuf>,
 }
 
 impl Default for NetworkConfig {
@@ -186,6 +190,7 @@ impl Default for NetworkConfig {
             max_message_bytes: 2 * 1024 * 1024,
             idle_timeout: Duration::from_secs(30),
             ban_duration: Duration::from_secs(10 * 60),
+            storage_dir: None,
         }
     }
 }
@@ -310,6 +315,22 @@ struct DirectSyncResponse {
     snapshot_attestation: Option<SnapshotAttestation>,
 }
 
+/// 검증자가 제공자에게 묻는 4 KiB 블록 확인 요청입니다. 파일 전체가 아니라 블록 하나만 받습니다.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StorageProofRequest {
+    pub root_hex: String,
+    pub index: u64,
+    pub block: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct StorageProofResponse {
+    #[serde(default)]
+    proof: Option<ieum_storage::challenge::BlockProof>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
 /// 노드 코어가 비동기 P2P 작업에 보내는 명령입니다.
 #[derive(Clone, Debug)]
 pub enum NetworkCommand {
@@ -342,6 +363,12 @@ pub enum NetworkCommand {
     },
     Dial(Multiaddr),
     SendCommunication(CommunicationEnvelope),
+    /// PeerId로만 요청합니다. 직접·UPnP·홀펀칭·릴레이 중 libp2p가 닿는 경로를 씁니다.
+    RequestStorageProof {
+        peer: PeerId,
+        request_id: u64,
+        request: StorageProofRequest,
+    },
     Shutdown,
 }
 
@@ -429,6 +456,12 @@ pub enum NetworkEvent {
     SnapshotAttestationReceived {
         source: PeerId,
         attestation: SnapshotAttestation,
+    },
+    /// 보관 확인 응답입니다. 검증은 받는 쪽(코어)에서 deal의 root·크기로 합니다.
+    StorageProofReceived {
+        source: PeerId,
+        request_id: u64,
+        result: Result<ieum_storage::challenge::BlockProof, String>,
     },
     CommunicationReceived {
         source: PeerId,
@@ -564,6 +597,15 @@ impl fmt::Display for NetworkEvent {
                 "[NAT 접근성] 상태: {status}, 외부 주소: {}",
                 public_address.as_deref().unwrap_or("-")
             ),
+            Self::StorageProofReceived {
+                source,
+                request_id,
+                result,
+            } => write!(
+                formatter,
+                "[저장 확인 응답] PeerId: {source}, 요청 {request_id}, 성공: {}",
+                result.is_ok()
+            ),
             Self::SyncRequested {
                 source,
                 from_height,
@@ -620,6 +662,8 @@ mod behaviour {
         pub(super) communication:
             request_response::cbor::Behaviour<CommunicationEnvelope, CommunicationAck>,
         pub(super) sync: request_response::cbor::Behaviour<DirectSyncRequest, DirectSyncResponse>,
+        pub(super) storage_proof:
+            request_response::cbor::Behaviour<StorageProofRequest, StorageProofResponse>,
     }
 }
 use behaviour::IeumBehaviour;
@@ -638,6 +682,7 @@ enum IeumBehaviourEvent {
     Identify(Box<identify::Event>),
     Communication(request_response::Event<CommunicationEnvelope, CommunicationAck>),
     Sync(request_response::Event<DirectSyncRequest, DirectSyncResponse>),
+    StorageProof(request_response::Event<StorageProofRequest, StorageProofResponse>),
 }
 
 impl From<relay::client::Event> for IeumBehaviourEvent {
@@ -695,6 +740,13 @@ impl From<request_response::Event<CommunicationEnvelope, CommunicationAck>> for 
         Self::Communication(value)
     }
 }
+impl From<request_response::Event<StorageProofRequest, StorageProofResponse>>
+    for IeumBehaviourEvent
+{
+    fn from(value: request_response::Event<StorageProofRequest, StorageProofResponse>) -> Self {
+        Self::StorageProof(value)
+    }
+}
 impl From<request_response::Event<DirectSyncRequest, DirectSyncResponse>> for IeumBehaviourEvent {
     fn from(value: request_response::Event<DirectSyncRequest, DirectSyncResponse>) -> Self {
         Self::Sync(value)
@@ -726,6 +778,7 @@ impl P2pNode {
         let idle_timeout = config.idle_timeout;
         let loopback_only = config.loopback_only;
         let peer_cache_path = config.peer_cache_path.clone();
+        let storage_dir = config.storage_dir.clone();
         let mut peer_cache = PersistentPeerCache::load(peer_cache_path.as_deref());
 
         let identity_key = config
@@ -780,6 +833,14 @@ impl P2pNode {
                         request_response::Config::default()
                             .with_request_timeout(Duration::from_secs(10)),
                     );
+                    let storage_proof = request_response::cbor::Behaviour::new(
+                        [(
+                            StreamProtocol::new(STORAGE_PROOF_PROTOCOL),
+                            request_response::ProtocolSupport::Full,
+                        )],
+                        request_response::Config::default()
+                            .with_request_timeout(Duration::from_secs(30)),
+                    );
                     // 채굴장 내부의 다른 NAT 노드를 공인 판정 서버로 임의 선택하지
                     // 않고, bootstrap.json에 고정한 공개 노드만 사용합니다.
                     let autonat_config = autonat::Config {
@@ -801,6 +862,7 @@ impl P2pNode {
                         identify,
                         communication,
                         sync,
+                        storage_proof,
                     })
                 },
             )
@@ -860,6 +922,8 @@ impl P2pNode {
             PeerId,
             VecDeque<request_response::ResponseChannel<DirectSyncResponse>>,
         >::new();
+        let mut pending_storage_requests =
+            HashMap::<request_response::OutboundRequestId, u64>::new();
         let mut bootstrap_redial_tick = tokio::time::interval(Duration::from_secs(60));
         bootstrap_redial_tick.tick().await;
 
@@ -1033,6 +1097,10 @@ impl P2pNode {
                                     ),
                                 }
                             }
+                            Some(NetworkCommand::RequestStorageProof { peer, request_id, request }) => {
+                                let outbound = swarm.behaviour_mut().storage_proof.send_request(&peer, request);
+                                pending_storage_requests.insert(outbound, request_id);
+                            }
                             Some(NetworkCommand::Shutdown) | None => break,
                         }
                     }
@@ -1050,6 +1118,8 @@ impl P2pNode {
                             peer_cache: &mut peer_cache,
                             peer_cache_path: peer_cache_path.as_deref(),
                             pending_sync_responses: &mut pending_sync_responses,
+                            storage_dir: storage_dir.as_deref(),
+                            pending_storage_requests: &mut pending_storage_requests,
                         };
                         if let Err(error) = handle_swarm_event(
                             &mut swarm,
@@ -1259,6 +1329,28 @@ fn decode_wire_message(bytes: &[u8], max_message_bytes: usize) -> Result<WireMes
     serde_json::from_slice(&json).map_err(|error| format!("json={error}"))
 }
 
+/// 제공자 모드일 때만 보관 폴더에서 블록 하나를 읽어 답합니다. 아니면 거절합니다.
+fn answer_storage_proof(
+    storage_dir: Option<&Path>,
+    request: &StorageProofRequest,
+) -> StorageProofResponse {
+    let result = match storage_dir {
+        None => Err("파일 저장 제공자 모드가 아닙니다.".to_string()),
+        Some(dir) => ieum_storage::store::ChunkStore::open(dir, u64::MAX)
+            .and_then(|store| store.respond_block(&request.root_hex, request.index, request.block)),
+    };
+    match result {
+        Ok(proof) => StorageProofResponse {
+            proof: Some(proof),
+            error: None,
+        },
+        Err(error) => StorageProofResponse {
+            proof: None,
+            error: Some(error),
+        },
+    }
+}
+
 struct SwarmEventContext<'a> {
     event_tx: &'a mpsc::Sender<NetworkEvent>,
     local_network: &'a LocalNetworkView,
@@ -1273,6 +1365,8 @@ struct SwarmEventContext<'a> {
     peer_cache_path: Option<&'a Path>,
     pending_sync_responses:
         &'a mut HashMap<PeerId, VecDeque<request_response::ResponseChannel<DirectSyncResponse>>>,
+    storage_dir: Option<&'a Path>,
+    pending_storage_requests: &'a mut HashMap<request_response::OutboundRequestId, u64>,
 }
 
 async fn handle_swarm_event(
@@ -1293,6 +1387,8 @@ async fn handle_swarm_event(
         peer_cache,
         peer_cache_path,
         pending_sync_responses,
+        storage_dir,
+        pending_storage_requests,
     } = context;
 
     match event {
@@ -1546,6 +1642,61 @@ async fn handle_swarm_event(
                 .await
                 .map_err(|e| e.to_string())?;
         }
+        SwarmEvent::Behaviour(IeumBehaviourEvent::StorageProof(event)) => match event {
+            request_response::Event::Message { peer, message, .. } => match message {
+                request_response::Message::Request {
+                    request, channel, ..
+                } => {
+                    if guard.check(&peer.to_string()) == PeerDecision::TemporarilyBlocked {
+                        return Ok(());
+                    }
+                    let response = answer_storage_proof(storage_dir, &request);
+                    let _ = swarm
+                        .behaviour_mut()
+                        .storage_proof
+                        .send_response(channel, response);
+                }
+                request_response::Message::Response {
+                    request_id,
+                    response,
+                } => {
+                    let Some(local_id) = pending_storage_requests.remove(&request_id) else {
+                        return Ok(());
+                    };
+                    let result = match (response.proof, response.error) {
+                        (Some(proof), _) => Ok(proof),
+                        (None, error) => Err(error.unwrap_or_else(|| "빈 응답".into())),
+                    };
+                    event_tx
+                        .send(NetworkEvent::StorageProofReceived {
+                            source: peer,
+                            request_id: local_id,
+                            result,
+                        })
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+            },
+            request_response::Event::OutboundFailure {
+                peer,
+                request_id,
+                error,
+                ..
+            } => {
+                if let Some(local_id) = pending_storage_requests.remove(&request_id) {
+                    event_tx
+                        .send(NetworkEvent::StorageProofReceived {
+                            source: peer,
+                            request_id: local_id,
+                            result: Err(format!("연결 실패: {error}")),
+                        })
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            request_response::Event::InboundFailure { .. }
+            | request_response::Event::ResponseSent { .. } => {}
+        },
         SwarmEvent::Behaviour(IeumBehaviourEvent::Sync(event)) => match event {
             request_response::Event::Message { peer, message, .. } => match message {
                 request_response::Message::Request {
@@ -2343,5 +2494,88 @@ mod connection_log_tests {
         assert!(validate_direct_communication(&target, &source, &envelope).is_err());
         envelope.sender_peer_id = source.to_string();
         assert!(validate_direct_communication(&PeerId::random(), &source, &envelope).is_err());
+    }
+
+    #[tokio::test]
+    async fn storage_proof_request_reaches_provider_by_peer_id() {
+        use libp2p::identity::Keypair;
+        let dir = std::env::temp_dir().join(format!("ieum-sp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("file.bin");
+        let data: Vec<u8> = (0..(1024 * 1024 + 9000))
+            .map(|i| (i * 7 % 251) as u8)
+            .collect();
+        fs::write(&source, &data).unwrap();
+        let store = ieum_storage::store::ChunkStore::open(dir.join("store"), u64::MAX).unwrap();
+        let manifest = store.import(&source).unwrap();
+
+        let provider_key = Keypair::generate_ed25519();
+        let provider_id = PeerId::from(provider_key.public());
+        let port = 47_000 + (std::process::id() % 1_000) as u16;
+        let provider = NetworkConfig {
+            listen_port: port,
+            loopback_only: true,
+            identity_key: Some(provider_key),
+            storage_dir: Some(dir.join("store")),
+            ..NetworkConfig::default()
+        };
+        let (_pid, provider_tx, _provider_rx) = P2pNode::new(provider).run().await.unwrap();
+        let checker = NetworkConfig {
+            listen_port: port + 1,
+            loopback_only: true,
+            bootstrap_peers: vec![
+                format!("/ip4/127.0.0.1/udp/{port}/quic-v1/p2p/{provider_id}")
+                    .parse()
+                    .unwrap(),
+            ],
+            ..NetworkConfig::default()
+        };
+        let (_cid, tx, mut rx) = P2pNode::new(checker).run().await.unwrap();
+        let ask = |request_id, block| NetworkCommand::RequestStorageProof {
+            peer: provider_id,
+            request_id,
+            request: StorageProofRequest {
+                root_hex: manifest.root_hex.clone(),
+                index: 1,
+                block,
+            },
+        };
+        tx.send(ask(7, 2)).await.unwrap();
+        tx.send(ask(8, 3)).await.unwrap();
+        let root = ieum_storage::challenge::parse_hash(&manifest.root_hex).unwrap();
+        let mut seen = HashMap::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while seen.len() < 2 {
+            let event = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if let NetworkEvent::StorageProofReceived {
+                request_id, result, ..
+            } = event
+            {
+                seen.insert(request_id, result);
+            }
+        }
+        let proof = seen.remove(&7).unwrap().unwrap();
+        ieum_storage::challenge::verify_block_proof(&root, manifest.size_bytes, 1, 2, &proof)
+            .unwrap();
+        // 마지막 조각(9000바이트)은 블록 3개뿐이라 블록 3은 제공자가 거절합니다.
+        assert!(seen.remove(&8).unwrap().is_err());
+        let _ = tx.send(NetworkCommand::Shutdown).await;
+        let _ = provider_tx.send(NetworkCommand::Shutdown).await;
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn non_provider_refuses_storage_proof() {
+        let request = StorageProofRequest {
+            root_hex: "0".repeat(64),
+            index: 0,
+            block: 0,
+        };
+        let response = answer_storage_proof(None, &request);
+        assert!(response.proof.is_none() && response.error.is_some());
     }
 }
