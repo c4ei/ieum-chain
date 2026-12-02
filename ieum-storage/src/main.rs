@@ -1,7 +1,10 @@
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use ieum_storage::challenge::{ChallengeResponse, challenge_index, parse_hash, verify_response};
+use ieum_storage::net;
 use ieum_storage::store::ChunkStore;
 
 const USAGE: &str = "\
@@ -14,7 +17,10 @@ ieum-storage (S1 시제품) — 메인 노드 서버에는 설치하지 마세�
   ieum-storage respond   --store DIR --root ROOT --index I
   ieum-storage verify    --root ROOT --size BYTES --index I --response FILE
   ieum-storage check     --store DIR --root ROOT
-  ieum-storage export    --store DIR --root ROOT --out FILE";
+  ieum-storage export    --store DIR --root ROOT --out FILE
+  ieum-storage serve     --store DIR --listen ADDR:PORT
+  ieum-storage download  --peer ADDR:PORT --root ROOT --out FILE
+  ieum-storage remote-verify --peer ADDR:PORT --root ROOT --size BYTES --index I";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -76,6 +82,32 @@ fn run(args: &[String]) -> Result<String, String> {
             let store = open_existing(&options)?;
             store.export(options.get("--root")?, Path::new(options.get("--out")?))?;
             Ok("복원 완료".into())
+        }
+        "serve" => {
+            let store = Arc::new(open_existing(&options)?);
+            let listen = options.get("--listen")?;
+            let listener =
+                TcpListener::bind(listen).map_err(|e| format!("{listen} 열기 실패: {e}"))?;
+            eprintln!("조각 제공 시작: {listen}");
+            net::serve(store, listener)?;
+            Ok("종료".into())
+        }
+        "download" => {
+            let manifest = net::download(
+                options.get("--peer")?,
+                options.get("--root")?,
+                Path::new(options.get("--out")?),
+            )?;
+            to_json(&manifest)
+        }
+        "remote-verify" => {
+            net::remote_verify(
+                options.get("--peer")?,
+                options.get("--root")?,
+                options.number("--size")?,
+                options.number("--index")?,
+            )?;
+            Ok("통과".into())
         }
         "help" | "--help" | "-h" => Ok(USAGE.into()),
         other => Err(format!("알 수 없는 명령: {other}")),
