@@ -651,6 +651,16 @@ fn apply_system_events(
                     staking.frozen.remove(&from);
                 }
             }
+            ScheduledEventAction::StorageDailySettlement { payments, .. } => {
+                for (provider, amount) in staking.storage.apply_settlement(payments)? {
+                    credit_balance(
+                        balances,
+                        &provider,
+                        amount,
+                        "저장 정산 잔액이 u128 범위를 넘습니다.",
+                    )?;
+                }
+            }
             ScheduledEventAction::NodeServiceDailyReward {
                 epoch,
                 payments,
@@ -1299,15 +1309,74 @@ mod accrual_tests {
         assert!(apply(&mut chain, t + 2, vec![refund(1)], vec![]).is_err());
         let exit = wallets[0].sign_action(system.clone(), 0, 0, 1, TransactionAction::StorageExit);
         assert!(apply(&mut chain, t + 2, vec![exit.clone()], vec![]).is_err());
+        // 하루 정산: 검증자 3명이 replica 0을 통과로 확인했습니다.
+        let checkers: Vec<_> = (7..=9u8).map(|i| Wallet::from_seed([i; 32])).collect();
+        let epoch = t / REWARD_EPOCH_SECONDS;
+        let attestations: Vec<_> = checkers
+            .iter()
+            .map(|w| {
+                let mut a = crate::storage_market::StorageProofAttestation {
+                    deal_id: id.clone(),
+                    provider: wallets[0].address(),
+                    epoch,
+                    chunk_index: 4,
+                    passed: true,
+                    validator_id: w.address(),
+                    signature_hex: String::new(),
+                };
+                a.signature_hex = w.sign_bytes(&a.bytes_to_sign());
+                a
+            })
+            .collect();
+        let ids: Vec<String> = checkers.iter().map(|w| w.address()).collect();
+        let active = ids.iter().map(String::as_str).collect();
+        let payments = chain
+            .staking()
+            .storage
+            .calculate_settlement(epoch, epoch + 1, &attestations, &active)
+            .unwrap();
+        let share = payments[0].amount;
+        let settle = ScheduledEvent {
+            id: crate::storage_market::settlement_event_id(epoch),
+            execute_at: (epoch + 1) * REWARD_EPOCH_SECONDS,
+            action: ScheduledEventAction::StorageDailySettlement {
+                epoch,
+                attestations,
+                payments,
+            },
+        };
         apply(
             &mut chain,
-            t + 1 + 30 * REWARD_EPOCH_SECONDS,
+            (epoch + 1) * REWARD_EPOCH_SECONDS,
+            vec![],
+            vec![settle.clone()],
+        )
+        .unwrap();
+        assert_eq!(
+            chain.balance_of(&wallets[0].address()),
+            1_000 * IEUM - bond + share
+        );
+        assert!(
+            apply(
+                &mut chain,
+                (epoch + 1) * REWARD_EPOCH_SECONDS + 5,
+                vec![],
+                vec![settle]
+            )
+            .is_err()
+        );
+        apply(
+            &mut chain,
+            t + 1 + 32 * REWARD_EPOCH_SECONDS,
             vec![refund(1), exit],
             vec![],
         )
         .unwrap();
-        assert_eq!(chain.balance_of(&owner.address()), 1_000 * IEUM);
-        assert_eq!(chain.balance_of(&wallets[0].address()), 1_000 * IEUM);
+        assert_eq!(chain.balance_of(&owner.address()), 1_000 * IEUM - share);
+        assert_eq!(
+            chain.balance_of(&wallets[0].address()),
+            1_000 * IEUM + share
+        );
         assert_eq!(chain.staking().storage.providers.len(), 2);
     }
 

@@ -154,7 +154,15 @@ Wallet이 제공자 중 아무 곳에서 조각을 받고 root로 검증한 뒤 
 - `deal_id` = sha256(`ieum-storage-deal-v1:` ‖ 주인 ‖ root ‖ nonce).
 - 조회: `ieum_storageMarket [주소]`.
 - 담보와 예치금은 총발행량 확인에 포함한다.
-- S2b에서 검증자 확인 서명과 하루 정산(예치금 → 제공자)을 붙인다.
+
+### S2b-1 하루 정산 (체인 쪽, v8)
+
+- `StorageProofAttestation`: 검증자가 무작위 조각 하나를 받아 Merkle 증명을 확인한 결과. 서명 접두어 `ieum-storage-proof-v1:`.
+- 시스템 이벤트 `StorageDailySettlement`(ID `ieum-storage-settle-v1-<epoch>`, 하루 한 번): 지난 날짜만, 현재 검증자 3명 이상이 통과로 서명한 replica에 하루 몫(⌈크기/GiB⌉ × 하루 가격)을 deal 예치금에서 지급.
+- 모든 검증자가 같은 계산(`calculate_settlement`)을 다시 해서 지급 목록이 다르면 블록을 거절한다.
+- 실패한 날 몫은 예치금에 남아 기간이 끝나면 주인에게 환불된다. 환불은 마지막 날 정산이 들어오도록 종료 2일 뒤부터.
+- 새로 발행되는 코인은 없다. 제공자가 받는 돈은 전부 사용자가 낸 예치금이다.
+- S2b-2(노드 실행부): 검증자의 무작위 확인 요청, 서명 전파, 제안자의 이벤트 조립. 연속 실패 시 replica 교체·담보 삭감은 그 뒤에.
 
 ## 9. 열린 결정
 
