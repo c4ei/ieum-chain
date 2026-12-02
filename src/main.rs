@@ -390,7 +390,8 @@ struct NodeArgs {
     node_key: PathBuf,
 
     /// 4노드 초기 검증자 번호(1~4). server에서만 사용합니다.
-    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=4))]
+    /// 5~8은 --git_action_test 전용 비검증 노드(저장 제공자 시험 등)입니다.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=8))]
     validator_index: u8,
 
     /// 운영 검증자 Ed25519 seed 32바이트 hex 파일
@@ -680,6 +681,9 @@ async fn main() -> Result<(), String> {
         }
         None => automatic_or_selected_mode(cli.mode)?,
     };
+    if args.validator_index > 4 && !args.git_action_test {
+        return Err("검증자 번호 5~8은 --git_action_test 시험망에서만 쓸 수 있습니다.".into());
+    }
     let genesis_source = if args.git_action_test {
         include_str!("../config/genesis_test.json")
     } else {
@@ -766,9 +770,6 @@ async fn main() -> Result<(), String> {
         .into_iter()
         .filter(|address| multiaddr_peer_id(address).as_ref() != Some(&local_peer_id))
         .collect();
-    if args.storage_provide.is_some() && !is_client {
-        return Err("메인 노드(검증자 모드)에서는 파일 저장 제공자 모드를 켤 수 없습니다.".into());
-    }
     if let Some(dir) = &args.storage_provide {
         log_info!(
             "[파일 저장 제공자] 보관 폴더 {}에서 블록 확인에 답합니다.",
@@ -839,6 +840,9 @@ async fn main() -> Result<(), String> {
         && validators
             .iter()
             .any(|validator| validator.id == local_validator_address);
+    if args.storage_provide.is_some() && local_is_validator {
+        return Err("메인 노드(검증자)에서는 파일 저장 제공자 모드를 켤 수 없습니다.".into());
+    }
     if !is_client {
         if local_is_validator {
             log_info!(
@@ -853,7 +857,8 @@ async fn main() -> Result<(), String> {
             );
         }
     }
-    let local_registration = if is_client {
+    // 시험망 5~8번은 비검증 노드라 초기 검증자 자동 등록에 참여하지 않습니다.
+    let local_registration = if is_client || args.validator_index > 4 {
         None
     } else {
         Some(ValidatorRegistration {
@@ -1177,6 +1182,9 @@ async fn main() -> Result<(), String> {
                         unix_timestamp(),
                         &local_validator_address,
                     );
+                    if !plan.is_empty() {
+                        log_info!("[저장 확인 요청] {}건 (제공자 PeerId {}곳 알려짐)", plan.len(), peers.len());
+                    }
                     for (request_id, peer, request) in plan {
                         let Ok(peer) = peer.parse::<libp2p::PeerId>() else {
                             continue;
@@ -1649,6 +1657,9 @@ async fn main() -> Result<(), String> {
                                 local_is_validator = validators
                                     .iter()
                                     .any(|validator| validator.id == local_validator_address);
+                                if local_is_validator && args.storage_provide.is_some() {
+                                    return Err("검증자가 된 노드는 파일 저장 제공자 모드를 쓸 수 없습니다. --storage-provide 없이 다시 시작하세요.".into());
+                                }
                                 println!();
                                 log_info!(
                                     "[BFT 합의 시작] 검증자 4명 자동 등록 완료. 공통 검증자 집합으로 전환했습니다."
@@ -1699,10 +1710,14 @@ async fn main() -> Result<(), String> {
                             );
                         }
                     }
-                    Some(NetworkEvent::StorageProofReceived { request_id, result, .. }) if !is_client && local_is_validator => {
+                    Some(NetworkEvent::StorageProofReceived { source, request_id, result }) if !is_client && local_is_validator => {
+                        if let Err(error) = &result {
+                            ieum_chain::logger::write_repeated_info(&format!("[저장 확인 실패] PeerId: {source} · {error}"));
+                        }
                         let Some(check) = storage_runtime.on_proof(request_id, result) else {
                             continue;
                         };
+                        log_info!("[저장 확인 통과] deal {} · 제공자 {}", &check.deal_id[..16], check.provider);
                         let attestation = match consensus.sign_storage_attestation(check) {
                             Ok(value) => value,
                             Err(error) => {
