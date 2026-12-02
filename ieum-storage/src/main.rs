@@ -4,8 +4,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use ieum_storage::challenge::{ChallengeResponse, challenge_index, parse_hash, verify_response};
-use ieum_storage::net;
 use ieum_storage::store::ChunkStore;
+use ieum_storage::{fetch, net};
 
 const USAGE: &str = "\
 ieum-storage (S1 시제품) — 메인 노드 서버에는 설치하지 마세요.
@@ -19,7 +19,8 @@ ieum-storage (S1 시제품) — 메인 노드 서버에는 설치하지 마세�
   ieum-storage check     --store DIR --root ROOT
   ieum-storage export    --store DIR --root ROOT --out FILE
   ieum-storage serve     --store DIR --listen ADDR:PORT
-  ieum-storage download  --peer ADDR:PORT --root ROOT --out FILE
+  ieum-storage download  --peer ADDR:PORT [--peer ADDR:PORT ...] --root ROOT --out FILE [--per-peer N]
+                         (여러 제공자에게서 나눠 받고, 끊기면 다시 실행해 이어받기)
   ieum-storage remote-verify --peer ADDR:PORT --root ROOT --size BYTES --index I";
 
 fn main() -> ExitCode {
@@ -93,12 +94,17 @@ fn run(args: &[String]) -> Result<String, String> {
             Ok("종료".into())
         }
         "download" => {
-            let manifest = net::download(
-                options.get("--peer")?,
+            let per_peer = match options.get("--per-peer") {
+                Ok(_) => options.number("--per-peer")?,
+                Err(_) => 2,
+            };
+            let report = fetch::download(
+                &options.peers()?,
                 options.get("--root")?,
                 Path::new(options.get("--out")?),
+                per_peer,
             )?;
-            to_json(&manifest)
+            to_json(&report)
         }
         "remote-verify" => {
             net::remote_verify(
@@ -133,6 +139,23 @@ impl Options<'_> {
             .and_then(|i| self.0.get(i + 1))
             .map(String::as_str)
             .ok_or_else(|| format!("{name} 값이 필요합니다."))
+    }
+
+    /// `--peer`를 여러 번 쓰거나 쉼표로 이어 쓸 수 있다.
+    fn peers(&self) -> Result<Vec<String>, String> {
+        let peers: Vec<String> = self
+            .0
+            .windows(2)
+            .filter(|pair| pair[0] == "--peer")
+            .flat_map(|pair| pair[1].split(','))
+            .map(str::trim)
+            .filter(|peer| !peer.is_empty())
+            .map(String::from)
+            .collect();
+        if peers.is_empty() {
+            return Err("--peer 값이 필요합니다.".into());
+        }
+        Ok(peers)
     }
 
     fn number<T: std::str::FromStr>(&self, name: &str) -> Result<T, String> {
