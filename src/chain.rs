@@ -458,6 +458,7 @@ impl Blockchain {
             || !self.staking.accruals.is_empty()
             || !self.staking.accrual_days.is_empty()
             || !self.staking.frozen.is_empty()
+            || !self.staking.storage.is_empty()
         {
             hasher.update(b"staking-v1:");
             hasher.update(self.staking.state_bytes());
@@ -492,6 +493,7 @@ fn validate_supply_cap(
         .checked_add(delegated)
         .and_then(|value| value.checked_add(unbonding))
         .and_then(|value| value.checked_add(staking.total_accruals()))
+        .and_then(|value| value.checked_add(staking.storage.total_locked()))
         .ok_or("총발행량 합계가 u128 범위를 넘습니다.")?;
     if total > crate::genesis::IEUM_MAX_SUPPLY {
         return Err("총발행량이 IEUM 최대 발행량 210,000,000을 넘습니다.".into());
@@ -737,7 +739,7 @@ fn apply_transactions(
                 | TransactionAction::Undelegate { .. }
                 | TransactionAction::ClaimUnbonded
                 | TransactionAction::GrantAccrual { .. }
-        );
+        ) || tx.action.is_storage();
         if is_staking && normalize_address(&tx.to) != crate::staking::STAKING_SYSTEM_ADDRESS {
             return Err("위임 거래의 수신 주소는 스테이킹 시스템 주소여야 합니다.".into());
         }
@@ -747,10 +749,16 @@ fn apply_transactions(
                     .into(),
             );
         }
-        if matches!(&tx.action, TransactionAction::ClaimUnbonded) && tx.amount != 0 {
-            return Err("해제 청구 거래의 amount는 0이어야 합니다.".into());
+        let zero_amount = matches!(
+            &tx.action,
+            TransactionAction::ClaimUnbonded
+                | TransactionAction::StorageRefund { .. }
+                | TransactionAction::StorageExit
+        );
+        if zero_amount && tx.amount != 0 {
+            return Err("해제·환불 청구 거래의 amount는 0이어야 합니다.".into());
         }
-        if tx.amount == 0 && !is_evm && !matches!(&tx.action, TransactionAction::ClaimUnbonded) {
+        if tx.amount == 0 && !is_evm && !zero_amount {
             return Err("송금액은 0보다 커야 합니다.".into());
         }
         let expected_nonce = nonces.get(&tx.from).copied().unwrap_or(0);
@@ -787,6 +795,8 @@ fn apply_transactions(
             TransactionAction::Transfer
                 | TransactionAction::Delegate { .. }
                 | TransactionAction::GrantAccrual { .. }
+                | TransactionAction::StorageRegister { .. }
+                | TransactionAction::StorageDeal { .. }
         ) {
             tx.amount
         } else {
@@ -833,6 +843,56 @@ fn apply_transactions(
                     block_timestamp / crate::node_emission::REWARD_EPOCH_SECONDS,
                     crate::node_emission::ACCRUAL_DAILY_CAP,
                     bond_room,
+                )?;
+            }
+            TransactionAction::StorageRegister {
+                capacity_gib,
+                network_group,
+            } => staking.storage.register(
+                &normalize_address(&tx.from),
+                tx.amount,
+                *capacity_gib,
+                network_group,
+                block_timestamp,
+            )?,
+            TransactionAction::StorageDeal {
+                merkle_root,
+                size_bytes,
+                days,
+                replicas,
+            } => {
+                let replicas: Vec<_> = replicas.iter().map(|r| normalize_address(r)).collect();
+                staking.storage.open_deal(
+                    &normalize_address(&tx.from),
+                    tx.nonce,
+                    tx.amount,
+                    merkle_root,
+                    *size_bytes,
+                    *days,
+                    &replicas,
+                    block_timestamp,
+                )?;
+            }
+            TransactionAction::StorageRefund { deal_id } => {
+                let refund = staking.storage.refund(
+                    &normalize_address(&tx.from),
+                    deal_id,
+                    block_timestamp,
+                )?;
+                credit_balance(
+                    balances,
+                    &tx.from,
+                    refund,
+                    "환불 잔액이 u128 범위를 넘습니다.",
+                )?;
+            }
+            TransactionAction::StorageExit => {
+                let bond = staking.storage.exit(&normalize_address(&tx.from))?;
+                credit_balance(
+                    balances,
+                    &tx.from,
+                    bond,
+                    "담보 반환 잔액이 u128 범위를 넘습니다.",
                 )?;
             }
             TransactionAction::Evm => unreachable!("EVM 거래는 위에서 처리합니다."),
@@ -1169,6 +1229,86 @@ mod accrual_tests {
         )
         .with_system_events(events);
         chain.apply_block(block).map(|_| ())
+    }
+
+    #[test]
+    fn storage_deal_locks_escrow_and_refunds_after_end() {
+        use crate::storage_market::{deal_id, deal_price, required_bond};
+        let wallets: Vec<_> = (1..=4u8).map(|i| Wallet::from_seed([i; 32])).collect();
+        let mut chain = Blockchain::new(
+            wallets
+                .iter()
+                .map(|w| (w.address(), 1_000 * IEUM))
+                .collect(),
+        );
+        let state_before = chain.state_hash();
+        let system = crate::staking::STAKING_SYSTEM_ADDRESS.to_string();
+        let day = 20 * REWARD_EPOCH_SECONDS;
+        let t = crate::node_emission::REWARD_ACTIVATION_UNIX + day;
+        let bond = required_bond(t);
+        let registers = wallets[..3]
+            .iter()
+            .enumerate()
+            .map(|(i, w)| {
+                w.sign_action(
+                    system.clone(),
+                    bond,
+                    0,
+                    0,
+                    TransactionAction::StorageRegister {
+                        capacity_gib: 100,
+                        network_group: format!("{i}").repeat(16),
+                    },
+                )
+            })
+            .collect();
+        apply(&mut chain, t, registers, vec![]).unwrap();
+        assert_ne!(chain.state_hash(), state_before);
+        let owner = &wallets[3];
+        let root = "ab".repeat(32);
+        let price = deal_price(5 << 20, 30).unwrap();
+        let deal = |amount| {
+            owner.sign_action(
+                system.clone(),
+                amount,
+                0,
+                0,
+                TransactionAction::StorageDeal {
+                    merkle_root: root.clone(),
+                    size_bytes: 5 << 20,
+                    days: 30,
+                    replicas: wallets[..3].iter().map(|w| w.address()).collect(),
+                },
+            )
+        };
+        assert!(apply(&mut chain, t + 1, vec![deal(price + 1)], vec![]).is_err());
+        apply(&mut chain, t + 1, vec![deal(price)], vec![]).unwrap();
+        assert_eq!(chain.balance_of(&owner.address()), 1_000 * IEUM - price);
+        let id = deal_id(&owner.address(), &root, 0);
+        let refund = |nonce| {
+            owner.sign_action(
+                system.clone(),
+                0,
+                0,
+                nonce,
+                TransactionAction::StorageRefund {
+                    deal_id: id.clone(),
+                },
+            )
+        };
+        assert!(apply(&mut chain, t + 2, vec![refund(1)], vec![]).is_err());
+        let exit = wallets[0].sign_action(system.clone(), 0, 0, 1, TransactionAction::StorageExit);
+        assert!(apply(&mut chain, t + 2, vec![exit.clone()], vec![]).is_err());
+        apply(
+            &mut chain,
+            t + 1 + 30 * REWARD_EPOCH_SECONDS,
+            vec![refund(1), exit],
+            vec![],
+        )
+        .unwrap();
+        assert_eq!(chain.balance_of(&owner.address()), 1_000 * IEUM);
+        assert_eq!(chain.balance_of(&wallets[0].address()), 1_000 * IEUM);
+        assert_eq!(chain.staking().storage.providers.len(), 2);
     }
 
     #[test]

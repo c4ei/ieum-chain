@@ -267,6 +267,8 @@ impl RpcNodeHandle {
                     | crate::model::TransactionAction::Delegate { .. }
                     | crate::model::TransactionAction::GrantAccrual { .. }
                     | crate::model::TransactionAction::Evm
+                    | crate::model::TransactionAction::StorageRegister { .. }
+                    | crate::model::TransactionAction::StorageDeal { .. }
             ) {
                 transaction.amount
             } else {
@@ -1397,6 +1399,41 @@ fn dispatch(
                 "expiresAt": record.as_ref().map(|r| r.expires_at),
             }))
         }
+        "ieum_storageMarket" => {
+            // 파일 저장 장부(v8) 조회입니다. 주소를 주면 그 주소의 제공자 정보와 deal만 돌려줍니다.
+            let state = read_state(state)?;
+            let market = &state.chain.staking().storage;
+            let now = unix_now();
+            let filter = params
+                .first()
+                .and_then(|v| v.as_str())
+                .map(normalize_address);
+            let providers: serde_json::Map<_, _> = market
+                .providers
+                .iter()
+                .filter(|(a, _)| filter.as_ref().is_none_or(|f| f == *a))
+                .map(|(a, p)| (a.clone(), json!(p)))
+                .collect();
+            let deals: serde_json::Map<_, _> = market
+                .deals
+                .iter()
+                .filter(|(_, d)| {
+                    filter
+                        .as_ref()
+                        .is_none_or(|f| *f == d.owner || d.replicas.contains(f))
+                })
+                .map(|(id, d)| (id.clone(), json!(d)))
+                .collect();
+            Ok(json!({
+                "active": state.upgrade_schedule.version_at(state.chain.tip_height().saturating_add(1))
+                    >= crate::storage_market::STORAGE_PROTOCOL_VERSION,
+                "requiredBond": crate::storage_market::required_bond(now).to_string(),
+                "pricePerGibDay": crate::storage_market::PRICE_PER_GIB_DAY.to_string(),
+                "replicas": crate::storage_market::REPLICAS,
+                "providers": providers,
+                "deals": deals,
+            }))
+        }
         "ieum_accrualOverview" => {
             // 운영자가 적립 주소가 갑자기 늘어나는지 지켜보는 용도입니다(주소별 금액은 이미 공개 상태입니다).
             let state = read_state(state)?;
@@ -2114,6 +2151,17 @@ fn submission_policy(state: &RpcState, transaction: &Transaction) -> Result<(), 
         return Err((
             -32000,
             "동결된 계정은 거래를 보낼 수 없습니다(해킹 피해 대응 중).".into(),
+        ));
+    }
+    if transaction.action.is_storage()
+        && state
+            .upgrade_schedule
+            .version_at(state.chain.tip_height().saturating_add(1))
+            < crate::storage_market::STORAGE_PROTOCOL_VERSION
+    {
+        return Err((
+            -32000,
+            "파일 저장 거래는 프로토콜 v8 활성화 높이 이후에 제출할 수 있습니다.".into(),
         ));
     }
     if let crate::model::TransactionAction::GrantAccrual { recipient } = &transaction.action {

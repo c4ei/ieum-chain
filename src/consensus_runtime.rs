@@ -949,6 +949,13 @@ impl ConsensusRuntime {
                     .into(),
             );
         }
+        if protocol < crate::storage_market::STORAGE_PROTOCOL_VERSION
+            && block.transactions.iter().any(|tx| tx.action.is_storage())
+        {
+            return Err(
+                "파일 저장 거래는 프로토콜 v8 활성화 높이 이전에 사용할 수 없습니다.".into(),
+            );
+        }
         for transaction in &block.transactions {
             if let crate::model::TransactionAction::Delegate { validator } = &transaction.action
                 && !self

@@ -37,6 +37,7 @@ pub mod snapshot_sync;
 pub mod staking;
 pub mod state_store;
 pub mod storage;
+pub mod storage_market;
 pub mod traffic_rewards;
 pub mod updater;
 pub mod upgrade;
