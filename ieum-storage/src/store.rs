@@ -172,13 +172,11 @@ impl ChunkStore {
     fn leaves(&self, root_hex: &str) -> Result<Vec<Hash>, String> {
         let bytes = fs::read(self.file_dir(root_hex)?.join("leaves.bin"))
             .map_err(|e| format!("잎 해시 읽기 실패: {e}"))?;
-        if bytes.len() % 32 != 0 {
+        let (hashes, rest) = bytes.as_chunks::<32>();
+        if !rest.is_empty() {
             return Err("잎 해시 파일이 손상됐습니다.".into());
         }
-        Ok(bytes
-            .chunks_exact(32)
-            .map(|chunk| chunk.try_into().expect("32바이트"))
-            .collect())
+        Ok(hashes.to_vec())
     }
 
     // root 값을 경로로 쓰므로 64자리 hex만 허용해 폴더 밖 접근(../)을 막는다.
