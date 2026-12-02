@@ -1,0 +1,136 @@
+use sha2::{Digest, Sha256};
+
+pub type Hash = [u8; 32];
+
+// 잎과 내부 노드 접두어를 달리해 잎 해시를 내부 노드로 속이는 공격을 막는다.
+const LEAF_PREFIX: u8 = 0x00;
+const NODE_PREFIX: u8 = 0x01;
+
+pub fn leaf_hash(chunk: &[u8]) -> Hash {
+    let mut hasher = Sha256::new();
+    hasher.update([LEAF_PREFIX]);
+    hasher.update(chunk);
+    hasher.finalize().into()
+}
+
+fn node_hash(left: &Hash, right: &Hash) -> Hash {
+    let mut hasher = Sha256::new();
+    hasher.update([NODE_PREFIX]);
+    hasher.update(left);
+    hasher.update(right);
+    hasher.finalize().into()
+}
+
+/// 짝이 없는 마지막 노드는 복제하지 않고 그대로 올린다.
+fn next_level(level: &[Hash]) -> Vec<Hash> {
+    level
+        .chunks(2)
+        .map(|pair| match pair {
+            [left, right] => node_hash(left, right),
+            [single] => *single,
+            _ => unreachable!(),
+        })
+        .collect()
+}
+
+pub fn root(leaves: &[Hash]) -> Result<Hash, String> {
+    if leaves.is_empty() {
+        return Err("조각이 없습니다.".into());
+    }
+    let mut level = leaves.to_vec();
+    while level.len() > 1 {
+        level = next_level(&level);
+    }
+    Ok(level[0])
+}
+
+/// 형제 해시만 담는다. 좌우와 생략 위치는 index와 잎 개수로 다시 계산한다.
+pub fn proof(leaves: &[Hash], index: usize) -> Result<Vec<Hash>, String> {
+    if index >= leaves.len() {
+        return Err("조각 번호가 범위를 벗어났습니다.".into());
+    }
+    let mut siblings = Vec::new();
+    let mut level = leaves.to_vec();
+    let mut position = index;
+    while level.len() > 1 {
+        let sibling = position ^ 1;
+        if sibling < level.len() {
+            siblings.push(level[sibling]);
+        }
+        level = next_level(&level);
+        position /= 2;
+    }
+    Ok(siblings)
+}
+
+pub fn verify(
+    expected_root: &Hash,
+    leaf: &Hash,
+    index: usize,
+    leaf_count: usize,
+    siblings: &[Hash],
+) -> bool {
+    if index >= leaf_count {
+        return false;
+    }
+    let mut current = *leaf;
+    let mut position = index;
+    let mut width = leaf_count;
+    let mut used = 0;
+    while width > 1 {
+        let sibling = position ^ 1;
+        if sibling < width {
+            let Some(hash) = siblings.get(used) else {
+                return false;
+            };
+            current = if position.is_multiple_of(2) {
+                node_hash(&current, hash)
+            } else {
+                node_hash(hash, &current)
+            };
+            used += 1;
+        }
+        position /= 2;
+        width = width.div_ceil(2);
+    }
+    used == siblings.len() && current == *expected_root
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn leaves(count: usize) -> Vec<Hash> {
+        (0..count).map(|i| leaf_hash(&[i as u8; 7])).collect()
+    }
+
+    #[test]
+    fn every_proof_verifies_for_odd_and_even_sizes() {
+        for count in 1..=17 {
+            let leaves = leaves(count);
+            let root = root(&leaves).unwrap();
+            for index in 0..count {
+                let siblings = proof(&leaves, index).unwrap();
+                assert!(verify(&root, &leaves[index], index, count, &siblings));
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_wrong_leaf_index_or_extra_sibling() {
+        let leaves = leaves(5);
+        let root = root(&leaves).unwrap();
+        let siblings = proof(&leaves, 2).unwrap();
+        assert!(!verify(&root, &leaves[3], 2, 5, &siblings));
+        assert!(!verify(&root, &leaves[2], 3, 5, &siblings));
+        assert!(!verify(&root, &leaves[2], 5, 5, &siblings));
+        let mut extra = siblings.clone();
+        extra.push([0; 32]);
+        assert!(!verify(&root, &leaves[2], 2, 5, &extra));
+    }
+
+    #[test]
+    fn empty_tree_is_rejected() {
+        assert!(root(&[]).is_err());
+    }
+}
