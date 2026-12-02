@@ -141,6 +141,24 @@ impl ConsensusRuntime {
         self.validator_peer_ids = peer_ids;
     }
 
+    /// 통과한 저장 확인에 검증자 키로 서명합니다.
+    pub fn sign_storage_attestation(
+        &self,
+        check: crate::storage_runtime::PassedCheck,
+    ) -> Result<crate::storage_market::StorageProofAttestation, String> {
+        let mut attestation = crate::storage_market::StorageProofAttestation {
+            deal_id: check.deal_id,
+            provider: check.provider,
+            epoch: check.epoch,
+            chunk_index: check.chunk_index,
+            passed: true,
+            validator_id: self.validator.address(),
+            signature_hex: String::new(),
+        };
+        attestation.signature_hex = self.validator.sign_bytes(&attestation.bytes_to_sign())?;
+        Ok(attestation)
+    }
+
     pub fn sign_node_service_attestation(
         &self,
         peer_id: String,
