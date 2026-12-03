@@ -31,12 +31,124 @@ impl ChunkStore {
         })
     }
 
+    /// 보관 중인 파일과 받는 중인 파일을 합한 크기.
     pub fn used_bytes(&self) -> Result<u64, String> {
         let mut total = 0;
         for manifest in self.list()? {
             total += manifest.size_bytes;
         }
+        for entry in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let path = entry.path().join("pending.json");
+            if path.is_file() {
+                total += read_manifest(&path)?.size_bytes;
+            }
+        }
         Ok(total)
+    }
+
+    pub fn has(&self, root_hex: &str) -> bool {
+        self.file_dir(root_hex)
+            .is_ok_and(|dir| dir.join("manifest.json").is_file())
+    }
+
+    /// 계약이 끝난 파일을 지운다(받는 중이던 임시 폴더 포함).
+    pub fn remove(&self, root_hex: &str) -> Result<(), String> {
+        let dir = self.file_dir(root_hex)?;
+        let _ = fs::remove_dir_all(self.incoming_dir(root_hex)?);
+        if dir.exists() {
+            fs::remove_dir_all(dir).map_err(|e| format!("삭제 실패: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// 다른 PC가 보낸 조각 하나를 root에 대해 확인한 뒤 받아 둔다.
+    /// 모든 조각이 모이면 보관을 확정하고 `true`를 돌려준다.
+    pub fn receive_chunk(
+        &self,
+        root_hex: &str,
+        size_bytes: u64,
+        index: u64,
+        chunk: &[u8],
+        siblings: &[Hash],
+    ) -> Result<bool, String> {
+        if self.has(root_hex) {
+            return Ok(true);
+        }
+        let root = crate::challenge::parse_hash(root_hex)?;
+        crate::challenge::verify_chunk(&root, size_bytes, index, chunk, siblings)?;
+        let incoming = self.incoming_dir(root_hex)?;
+        let pending = incoming.join("pending.json");
+        let manifest = Manifest {
+            root_hex: root_hex.to_ascii_lowercase(),
+            size_bytes,
+            chunk_count: chunk_count_for(size_bytes)?,
+        };
+        if !pending.is_file() {
+            if self.used_bytes()? + size_bytes > self.capacity_bytes {
+                return Err("제공 용량을 넘습니다.".into());
+            }
+            fs::create_dir_all(incoming.join("chunks"))
+                .map_err(|e| format!("임시 폴더 실패: {e}"))?;
+            let json = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+            write_file(&pending, &json)?;
+        } else if read_manifest(&pending)? != manifest {
+            return Err("같은 root에 다른 크기로 받는 중입니다.".into());
+        }
+        write_file(&incoming.join("chunks").join(index.to_string()), chunk)?;
+
+        let missing = (0..manifest.chunk_count)
+            .any(|i| !incoming.join("chunks").join(i.to_string()).is_file());
+        if missing {
+            return Ok(false);
+        }
+        let mut leaves = Vec::with_capacity(manifest.chunk_count as usize);
+        for i in 0..manifest.chunk_count {
+            let bytes = fs::read(incoming.join("chunks").join(i.to_string()))
+                .map_err(|e| format!("조각 {i} 읽기 실패: {e}"))?;
+            leaves.push(merkle::leaf_hash(&bytes));
+        }
+        if merkle::root(&leaves)? != root {
+            let _ = fs::remove_dir_all(&incoming);
+            return Err("받은 조각들이 root와 맞지 않습니다.".into());
+        }
+        write_file(&incoming.join("leaves.bin"), &leaves.concat())?;
+        fs::rename(&pending, incoming.join("manifest.json"))
+            .map_err(|e| format!("확정 실패: {e}"))?;
+        fs::rename(&incoming, self.file_dir(root_hex)?)
+            .map_err(|e| format!("보관 확정 실패: {e}"))?;
+        Ok(true)
+    }
+
+    /// 받는 중인 파일에서 이미 받은 조각 번호들.
+    pub fn received_indexes(&self, root_hex: &str) -> Vec<u64> {
+        let Ok(dir) = self.incoming_dir(root_hex) else {
+            return Vec::new();
+        };
+        let mut indexes: Vec<u64> = fs::read_dir(dir.join("chunks"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+            .collect();
+        indexes.sort_unstable();
+        indexes
+    }
+
+    /// 조각 하나와 root까지의 형제 해시(복원·복구용, 바이너리 그대로).
+    pub fn chunk_with_proof(
+        &self,
+        root_hex: &str,
+        index: u64,
+    ) -> Result<(Vec<u8>, Vec<Hash>), String> {
+        let manifest = self.manifest(root_hex)?;
+        if index >= manifest.chunk_count {
+            return Err("조각 번호가 범위를 벗어났습니다.".into());
+        }
+        let leaves = self.leaves(root_hex)?;
+        Ok((
+            self.chunk(root_hex, index)?,
+            merkle::proof(&leaves, index as usize)?,
+        ))
     }
 
     pub fn list(&self) -> Result<Vec<Manifest>, String> {
@@ -205,6 +317,13 @@ impl ChunkStore {
         }
         Ok(self.dir.join(root_hex.to_ascii_lowercase()))
     }
+
+    fn incoming_dir(&self, root_hex: &str) -> Result<PathBuf, String> {
+        self.file_dir(root_hex)?;
+        Ok(self
+            .dir
+            .join(format!(".incoming-{}", root_hex.to_ascii_lowercase())))
+    }
 }
 
 fn read_manifest(path: &Path) -> Result<Manifest, String> {
@@ -366,5 +485,59 @@ mod tests {
         assert!(store.manifest("../../etc").is_err());
         assert!(store.respond(&"g".repeat(64), 0).is_err());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn chunks_received_out_of_order_assemble_and_bad_chunk_is_rejected() {
+        let dir = temp_dir("receive");
+        let source = sample_file(&dir, CHUNK_SIZE * 2 + 99);
+        let sender = ChunkStore::open(dir.join("sender"), 100 * CHUNK_SIZE as u64).unwrap();
+        let manifest = sender.import(&source).unwrap();
+        let receiver = ChunkStore::open(dir.join("receiver"), 100 * CHUNK_SIZE as u64).unwrap();
+
+        let (mut bad, siblings) = sender.chunk_with_proof(&manifest.root_hex, 1).unwrap();
+        bad[0] ^= 1;
+        assert!(
+            receiver
+                .receive_chunk(&manifest.root_hex, manifest.size_bytes, 1, &bad, &siblings)
+                .is_err()
+        );
+
+        for (step, index) in [2u64, 0, 1].into_iter().enumerate() {
+            let (chunk, siblings) = sender.chunk_with_proof(&manifest.root_hex, index).unwrap();
+            let done = receiver
+                .receive_chunk(
+                    &manifest.root_hex,
+                    manifest.size_bytes,
+                    index,
+                    &chunk,
+                    &siblings,
+                )
+                .unwrap();
+            assert_eq!(done, step == 2);
+            if step == 0 {
+                assert_eq!(receiver.received_indexes(&manifest.root_hex), vec![2]);
+                assert_eq!(receiver.used_bytes().unwrap(), manifest.size_bytes);
+            }
+        }
+        assert!(receiver.has(&manifest.root_hex));
+        receiver.self_check(&manifest.root_hex).unwrap();
+        assert_eq!(receiver.used_bytes().unwrap(), manifest.size_bytes);
+        receiver.remove(&manifest.root_hex).unwrap();
+        assert!(!receiver.has(&manifest.root_hex));
+
+        let small = ChunkStore::open(dir.join("small"), CHUNK_SIZE as u64).unwrap();
+        let (chunk, siblings) = sender.chunk_with_proof(&manifest.root_hex, 0).unwrap();
+        assert!(
+            small
+                .receive_chunk(
+                    &manifest.root_hex,
+                    manifest.size_bytes,
+                    0,
+                    &chunk,
+                    &siblings
+                )
+                .is_err()
+        );
     }
 }

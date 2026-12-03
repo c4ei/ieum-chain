@@ -98,6 +98,8 @@ struct RpcState {
     validator_interest_policy: crate::validator_interest::ValidatorInterestPolicy,
     holder_reward_policy: crate::holder_rewards::HolderRewardPolicy,
     upgrade_schedule: crate::upgrade::UpgradeSchedule,
+    /// 지갑 내장 코어에서만 켜지는 파일 올리기·복원 상태입니다.
+    storage_transfer: Option<crate::storage_transfer::SharedTransfer>,
 }
 
 #[derive(Clone, Debug)]
@@ -344,6 +346,16 @@ impl RpcNodeHandle {
                 state.reachability = status;
                 state.public_address = public_address;
             })
+            .map_err(|_| "RPC 상태 쓰기 잠금이 손상되었습니다.".into())
+    }
+
+    pub fn set_storage_transfer(
+        &self,
+        transfer: crate::storage_transfer::SharedTransfer,
+    ) -> Result<(), String> {
+        self.state
+            .write()
+            .map(|mut state| state.storage_transfer = Some(transfer))
             .map_err(|_| "RPC 상태 쓰기 잠금이 손상되었습니다.".into())
     }
 
@@ -599,6 +611,7 @@ impl RpcServer {
                 validator_interest_policy: config.validator_interest_policy.clone(),
                 holder_reward_policy: config.holder_reward_policy.clone(),
                 upgrade_schedule: config.upgrade_schedule.clone(),
+                storage_transfer: None,
             })),
             config,
         }
@@ -1399,6 +1412,12 @@ fn dispatch(
                 "expiresAt": record.as_ref().map(|r| r.expires_at),
             }))
         }
+        "ieum_storagePrepare"
+        | "ieum_storagePrepareStatus"
+        | "ieum_storageUpload"
+        | "ieum_storageRestore"
+        | "ieum_storageTransfers"
+        | "ieum_storageForgetLocal" => storage_client_rpc(state, method, params),
         "ieum_storageMarket" => {
             // 파일 저장 장부(v8) 조회입니다. 주소를 주면 그 주소의 제공자 정보와 deal만 돌려줍니다.
             let state = read_state(state)?;
@@ -1798,6 +1817,93 @@ fn dispatch(
             Ok(json!(format!("0x{transaction_id}")))
         }
         _ => Err((-32601, format!("지원하지 않는 JSON-RPC 메서드: {method}"))),
+    }
+}
+
+/// 지갑 내장 코어 전용 파일 올리기·복원 RPC입니다. 키는 지갑이 만들어 넘기며 저장하지 않습니다.
+fn storage_client_rpc(
+    state: &Arc<RwLock<RpcState>>,
+    method: &str,
+    params: &[Value],
+) -> Result<Value, (i64, String)> {
+    use crate::storage_transfer::{StorageTransfer, parse_master_key};
+    let text = |index: usize, name: &str| {
+        params
+            .get(index)
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or((-32602, format!("{name}이(가) 필요합니다.")))
+    };
+    let (transfer, deal) = {
+        let state = read_state(state)?;
+        let transfer = state.storage_transfer.clone().ok_or((
+            -32601,
+            "이 노드는 파일 올리기를 지원하지 않습니다(지갑 내장 코어 전용).".to_string(),
+        ))?;
+        let deal = match method {
+            "ieum_storageUpload" | "ieum_storageRestore" => {
+                let deal_id = text(0, "dealId")?;
+                Some(
+                    state
+                        .chain
+                        .staking()
+                        .storage
+                        .deals
+                        .get(deal_id.trim_start_matches("0x"))
+                        .cloned()
+                        .ok_or((-32000, "확정된 계약을 찾지 못했습니다.".to_string()))?,
+                )
+            }
+            _ => None,
+        };
+        (transfer, deal)
+    };
+    let invalid = |error: String| (-32602, error);
+    let failed = |error: String| (-32000, error);
+    let lock = || {
+        transfer
+            .lock()
+            .map_err(|_| (-32000, "전송 상태 잠금 실패".to_string()))
+    };
+    match method {
+        "ieum_storagePrepare" => {
+            let key = parse_master_key(&text(1, "key")?).map_err(invalid)?;
+            let ticket =
+                StorageTransfer::start_prepare(&transfer, PathBuf::from(text(0, "path")?), key)
+                    .map_err(invalid)?;
+            Ok(json!({ "ticket": ticket }))
+        }
+        "ieum_storagePrepareStatus" => lock()?
+            .prepare_status(&text(0, "ticket")?)
+            .ok_or((-32000, "준비 작업을 찾지 못했습니다.".to_string())),
+        "ieum_storageUpload" => {
+            lock()?
+                .start_upload(deal.as_ref().expect("위에서 조회"))
+                .map_err(failed)?;
+            Ok(json!(true))
+        }
+        "ieum_storageRestore" => {
+            let key = parse_master_key(&text(1, "key")?).map_err(invalid)?;
+            lock()?
+                .start_restore(
+                    deal.as_ref().expect("위에서 조회"),
+                    PathBuf::from(text(2, "targetDir")?),
+                    key,
+                )
+                .map_err(failed)?;
+            Ok(json!(true))
+        }
+        "ieum_storageTransfers" => {
+            let transfer = lock()?;
+            let mut status = transfer.status();
+            status["localFiles"] = json!(transfer.local_files());
+            Ok(status)
+        }
+        "ieum_storageForgetLocal" => {
+            lock()?.forget_local(&text(0, "root")?).map_err(failed)?;
+            Ok(json!(true))
+        }
+        _ => Err((-32601, "알 수 없는 메서드".into())),
     }
 }
 

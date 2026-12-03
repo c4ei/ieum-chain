@@ -39,6 +39,7 @@ pub mod state_store;
 pub mod storage;
 pub mod storage_market;
 pub mod storage_runtime;
+pub mod storage_transfer;
 pub mod traffic_rewards;
 pub mod updater;
 pub mod upgrade;

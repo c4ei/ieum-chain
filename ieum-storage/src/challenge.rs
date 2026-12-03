@@ -144,6 +144,33 @@ pub fn verify_block_proof(
     }
 }
 
+/// 내려받거나 넘겨받은 조각 하나가 root에 속하는지 확인한다.
+pub fn verify_chunk(
+    root: &Hash,
+    size_bytes: u64,
+    index: u64,
+    chunk: &[u8],
+    siblings: &[Hash],
+) -> Result<(), String> {
+    let chunk_count = chunk_count_for(size_bytes)?;
+    if index >= chunk_count {
+        return Err("조각 번호가 범위를 벗어났습니다.".into());
+    }
+    let expected = (size_bytes - index * CHUNK_SIZE as u64).min(CHUNK_SIZE as u64);
+    if chunk.len() as u64 != expected {
+        return Err("조각 길이가 맞지 않습니다.".into());
+    }
+    match merkle::fold(
+        &merkle::leaf_hash(chunk),
+        index as usize,
+        chunk_count as usize,
+        siblings,
+    ) {
+        Some(found) if &found == root => Ok(()),
+        _ => Err("조각이 root와 맞지 않습니다.".into()),
+    }
+}
+
 pub fn chunk_count_for(size_bytes: u64) -> Result<u64, String> {
     if size_bytes == 0 {
         return Err("빈 파일은 저장할 수 없습니다.".into());
