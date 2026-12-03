@@ -36,6 +36,9 @@ pub const COMMUNICATION_PROTOCOL: &str = "/ieum-chain/communication/1";
 pub const SYNC_PROTOCOL: &str = "/ieum-chain/sync/1";
 /// 파일 저장 보관 확인(v8). 제공자 모드 노드만 답하고 메인 노드(검증자)는 묻기만 합니다.
 pub const STORAGE_PROOF_PROTOCOL: &str = "/ieum/storage-proof/1";
+/// 파일 조각 올리기·내려받기(v8). 지갑 → 제공자 업로드, 복원, 교체된 제공자의 자동 복구에 씁니다.
+pub const STORAGE_CHUNK_PROTOCOL: &str = "/ieum/storage-chunk/1";
+const STORAGE_CHUNK_MAX_BYTES: u64 = 4 * 1024 * 1024;
 // The suffix is one binary framing-version byte, not the four text bytes "\x01".
 const COMPRESSED_WIRE_MAGIC: &[u8; 6] = b"IEUMZ\x01";
 const COMPRESSION_THRESHOLD_BYTES: usize = 1_024;
@@ -178,7 +181,17 @@ pub struct NetworkConfig {
     pub ban_duration: Duration,
     /// 파일 저장 제공자 모드 보관 폴더입니다. 검증자 노드에서는 항상 None이어야 합니다.
     pub storage_dir: Option<PathBuf>,
+    /// 제공자가 조각을 받아도 되는 계약 목록입니다. 코어가 체인 상태로 갱신합니다.
+    pub storage_accept: Option<StorageAccept>,
 }
+
+/// 내 주소가 replica인 활성 계약의 root → 크기, 그리고 등록 용량입니다.
+#[derive(Clone, Debug, Default)]
+pub struct StorageAcceptList {
+    pub roots: HashMap<String, u64>,
+    pub capacity_bytes: u64,
+}
+pub type StorageAccept = std::sync::Arc<std::sync::RwLock<StorageAcceptList>>;
 
 impl Default for NetworkConfig {
     fn default() -> Self {
@@ -193,6 +206,7 @@ impl Default for NetworkConfig {
             idle_timeout: Duration::from_secs(30),
             ban_duration: Duration::from_secs(10 * 60),
             storage_dir: None,
+            storage_accept: None,
         }
     }
 }
@@ -335,6 +349,36 @@ struct StorageProofResponse {
     error: Option<String>,
 }
 
+/// 조각 하나를 올리거나(Put) 받습니다(Get). 조각은 사용자 PC에서 이미 암호화돼 있습니다.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum StorageChunkRequest {
+    Put {
+        root_hex: String,
+        size_bytes: u64,
+        index: u64,
+        #[serde(with = "serde_bytes")]
+        data: Vec<u8>,
+        siblings: Vec<[u8; 32]>,
+    },
+    Get {
+        root_hex: String,
+        index: u64,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum StorageChunkResponse {
+    Stored {
+        complete: bool,
+    },
+    Chunk {
+        #[serde(with = "serde_bytes")]
+        data: Vec<u8>,
+        siblings: Vec<[u8; 32]>,
+    },
+    Error(String),
+}
+
 /// 노드 코어가 비동기 P2P 작업에 보내는 명령입니다.
 #[derive(Clone, Debug)]
 pub enum NetworkCommand {
@@ -373,6 +417,11 @@ pub enum NetworkCommand {
         peer: PeerId,
         request_id: u64,
         request: StorageProofRequest,
+    },
+    RequestStorageChunk {
+        peer: PeerId,
+        request_id: u64,
+        request: StorageChunkRequest,
     },
     Shutdown,
 }
@@ -471,6 +520,11 @@ pub enum NetworkEvent {
         source: PeerId,
         request_id: u64,
         result: Result<ieum_storage::challenge::BlockProof, String>,
+    },
+    StorageChunkReceived {
+        source: PeerId,
+        request_id: u64,
+        result: Result<StorageChunkResponse, String>,
     },
     CommunicationReceived {
         source: PeerId,
@@ -623,6 +677,15 @@ impl fmt::Display for NetworkEvent {
                 "[저장 확인 응답] PeerId: {source}, 요청 {request_id}, 성공: {}",
                 result.is_ok()
             ),
+            Self::StorageChunkReceived {
+                source,
+                request_id,
+                result,
+            } => write!(
+                formatter,
+                "[조각 전송 응답] PeerId: {source}, 요청 {request_id}, 성공: {}",
+                matches!(result, Ok(response) if !matches!(response, StorageChunkResponse::Error(_)))
+            ),
             Self::SyncRequested {
                 source,
                 from_height,
@@ -681,6 +744,8 @@ mod behaviour {
         pub(super) sync: request_response::cbor::Behaviour<DirectSyncRequest, DirectSyncResponse>,
         pub(super) storage_proof:
             request_response::cbor::Behaviour<StorageProofRequest, StorageProofResponse>,
+        pub(super) storage_chunk:
+            request_response::cbor::Behaviour<StorageChunkRequest, StorageChunkResponse>,
     }
 }
 use behaviour::IeumBehaviour;
@@ -700,6 +765,7 @@ enum IeumBehaviourEvent {
     Communication(request_response::Event<CommunicationEnvelope, CommunicationAck>),
     Sync(request_response::Event<DirectSyncRequest, DirectSyncResponse>),
     StorageProof(request_response::Event<StorageProofRequest, StorageProofResponse>),
+    StorageChunk(request_response::Event<StorageChunkRequest, StorageChunkResponse>),
 }
 
 impl From<relay::client::Event> for IeumBehaviourEvent {
@@ -764,6 +830,13 @@ impl From<request_response::Event<StorageProofRequest, StorageProofResponse>>
         Self::StorageProof(value)
     }
 }
+impl From<request_response::Event<StorageChunkRequest, StorageChunkResponse>>
+    for IeumBehaviourEvent
+{
+    fn from(value: request_response::Event<StorageChunkRequest, StorageChunkResponse>) -> Self {
+        Self::StorageChunk(value)
+    }
+}
 impl From<request_response::Event<DirectSyncRequest, DirectSyncResponse>> for IeumBehaviourEvent {
     fn from(value: request_response::Event<DirectSyncRequest, DirectSyncResponse>) -> Self {
         Self::Sync(value)
@@ -796,6 +869,7 @@ impl P2pNode {
         let loopback_only = config.loopback_only;
         let peer_cache_path = config.peer_cache_path.clone();
         let storage_dir = config.storage_dir.clone();
+        let storage_accept = config.storage_accept.clone();
         let mut peer_cache = PersistentPeerCache::load(peer_cache_path.as_deref());
 
         let identity_key = config
@@ -859,6 +933,18 @@ impl P2pNode {
                         request_response::Config::default()
                             .with_request_timeout(Duration::from_secs(30)),
                     );
+                    // 1 MiB 조각 + 형제 해시가 기본 요청 한도(1 MiB)를 넘으므로 한도를 넓힙니다.
+                    let storage_chunk = request_response::Behaviour::with_codec(
+                        request_response::cbor::codec::Codec::default()
+                            .set_request_size_maximum(STORAGE_CHUNK_MAX_BYTES)
+                            .set_response_size_maximum(STORAGE_CHUNK_MAX_BYTES),
+                        [(
+                            StreamProtocol::new(STORAGE_CHUNK_PROTOCOL),
+                            request_response::ProtocolSupport::Full,
+                        )],
+                        request_response::Config::default()
+                            .with_request_timeout(Duration::from_secs(120)),
+                    );
                     // 채굴장 내부의 다른 NAT 노드를 공인 판정 서버로 임의 선택하지
                     // 않고, bootstrap.json에 고정한 공개 노드만 사용합니다.
                     let autonat_config = autonat::Config {
@@ -881,6 +967,7 @@ impl P2pNode {
                         communication,
                         sync,
                         storage_proof,
+                        storage_chunk,
                     })
                 },
             )
@@ -942,6 +1029,7 @@ impl P2pNode {
         >::new();
         let mut pending_storage_requests =
             HashMap::<request_response::OutboundRequestId, u64>::new();
+        let mut pending_chunk_requests = HashMap::<request_response::OutboundRequestId, u64>::new();
         let mut bootstrap_redial_tick = tokio::time::interval(Duration::from_secs(60));
         bootstrap_redial_tick.tick().await;
 
@@ -1126,6 +1214,10 @@ impl P2pNode {
                                 let outbound = swarm.behaviour_mut().storage_proof.send_request(&peer, request);
                                 pending_storage_requests.insert(outbound, request_id);
                             }
+                            Some(NetworkCommand::RequestStorageChunk { peer, request_id, request }) => {
+                                let outbound = swarm.behaviour_mut().storage_chunk.send_request(&peer, request);
+                                pending_chunk_requests.insert(outbound, request_id);
+                            }
                             Some(NetworkCommand::Shutdown) | None => break,
                         }
                     }
@@ -1145,6 +1237,8 @@ impl P2pNode {
                             pending_sync_responses: &mut pending_sync_responses,
                             storage_dir: storage_dir.as_deref(),
                             pending_storage_requests: &mut pending_storage_requests,
+                            storage_accept: storage_accept.as_ref(),
+                            pending_chunk_requests: &mut pending_chunk_requests,
                         };
                         if let Err(error) = handle_swarm_event(
                             &mut swarm,
@@ -1376,6 +1470,51 @@ fn answer_storage_proof(
     }
 }
 
+/// 조각 요청에 답합니다. Put은 내 주소가 replica인 활성 계약의 root만, Get은 보관 중인 root만 받습니다.
+fn answer_storage_chunk(
+    storage_dir: Option<&Path>,
+    accept: Option<&StorageAccept>,
+    request: StorageChunkRequest,
+) -> StorageChunkResponse {
+    let Some(dir) = storage_dir else {
+        return StorageChunkResponse::Error("파일 저장 제공자 모드가 아닙니다.".into());
+    };
+    let result = match request {
+        StorageChunkRequest::Put {
+            root_hex,
+            size_bytes,
+            index,
+            data,
+            siblings,
+        } => {
+            let (allowed, capacity) = accept
+                .and_then(|accept| accept.read().ok())
+                .map(|list| {
+                    (
+                        list.roots.get(&root_hex.to_ascii_lowercase()) == Some(&size_bytes),
+                        list.capacity_bytes,
+                    )
+                })
+                .unwrap_or((false, 0));
+            if !allowed {
+                Err("이 제공자에게 맡겨진 활성 계약이 아닙니다.".to_string())
+            } else {
+                ieum_storage::store::ChunkStore::open(dir, capacity)
+                    .and_then(|store| {
+                        store.receive_chunk(&root_hex, size_bytes, index, &data, &siblings)
+                    })
+                    .map(|complete| StorageChunkResponse::Stored { complete })
+            }
+        }
+        StorageChunkRequest::Get { root_hex, index } => {
+            ieum_storage::store::ChunkStore::open(dir, u64::MAX)
+                .and_then(|store| store.chunk_with_proof(&root_hex, index))
+                .map(|(data, siblings)| StorageChunkResponse::Chunk { data, siblings })
+        }
+    };
+    result.unwrap_or_else(StorageChunkResponse::Error)
+}
+
 struct SwarmEventContext<'a> {
     event_tx: &'a mpsc::Sender<NetworkEvent>,
     local_network: &'a LocalNetworkView,
@@ -1392,6 +1531,8 @@ struct SwarmEventContext<'a> {
         &'a mut HashMap<PeerId, VecDeque<request_response::ResponseChannel<DirectSyncResponse>>>,
     storage_dir: Option<&'a Path>,
     pending_storage_requests: &'a mut HashMap<request_response::OutboundRequestId, u64>,
+    storage_accept: Option<&'a StorageAccept>,
+    pending_chunk_requests: &'a mut HashMap<request_response::OutboundRequestId, u64>,
 }
 
 async fn handle_swarm_event(
@@ -1414,6 +1555,8 @@ async fn handle_swarm_event(
         pending_sync_responses,
         storage_dir,
         pending_storage_requests,
+        storage_accept,
+        pending_chunk_requests,
     } = context;
 
     match event {
@@ -1717,6 +1860,56 @@ async fn handle_swarm_event(
                 if let Some(local_id) = pending_storage_requests.remove(&request_id) {
                     event_tx
                         .send(NetworkEvent::StorageProofReceived {
+                            source: peer,
+                            request_id: local_id,
+                            result: Err(format!("연결 실패: {error}")),
+                        })
+                        .await
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            request_response::Event::InboundFailure { .. }
+            | request_response::Event::ResponseSent { .. } => {}
+        },
+        SwarmEvent::Behaviour(IeumBehaviourEvent::StorageChunk(event)) => match event {
+            request_response::Event::Message { peer, message, .. } => match message {
+                request_response::Message::Request {
+                    request, channel, ..
+                } => {
+                    if guard.check(&peer.to_string()) == PeerDecision::TemporarilyBlocked {
+                        return Ok(());
+                    }
+                    let response = answer_storage_chunk(storage_dir, storage_accept, request);
+                    let _ = swarm
+                        .behaviour_mut()
+                        .storage_chunk
+                        .send_response(channel, response);
+                }
+                request_response::Message::Response {
+                    request_id,
+                    response,
+                } => {
+                    if let Some(local_id) = pending_chunk_requests.remove(&request_id) {
+                        event_tx
+                            .send(NetworkEvent::StorageChunkReceived {
+                                source: peer,
+                                request_id: local_id,
+                                result: Ok(response),
+                            })
+                            .await
+                            .map_err(|error| error.to_string())?;
+                    }
+                }
+            },
+            request_response::Event::OutboundFailure {
+                peer,
+                request_id,
+                error,
+                ..
+            } => {
+                if let Some(local_id) = pending_chunk_requests.remove(&request_id) {
+                    event_tx
+                        .send(NetworkEvent::StorageChunkReceived {
                             source: peer,
                             request_id: local_id,
                             result: Err(format!("연결 실패: {error}")),

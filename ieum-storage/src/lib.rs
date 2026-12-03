@@ -2,6 +2,7 @@
 //! 설계: `docs/STORAGE_SERVICE_DESIGN.md`. 메인 노드(검증자) 서버에는 설치하지 않는다.
 
 pub mod challenge;
+pub mod crypt;
 pub mod fetch;
 pub mod merkle;
 pub mod net;

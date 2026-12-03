@@ -369,6 +369,10 @@ struct NodeArgs {
     #[arg(long = "storage-provide")]
     storage_provide: Option<PathBuf>,
 
+    /// 파일 올리기·복원 RPC를 켭니다. 일반(client) 모드에서는 RPC가 localhost이면 자동으로 켜집니다.
+    #[arg(long = "storage-client")]
+    storage_client: bool,
+
     /// 확정 블록 사이의 최소 목표 간격(ms). 100ms~15000ms, 기본 5초입니다.
     #[arg(long, default_value_t = 5_000, value_parser = parse_block_time_ms)]
     block_time_ms: u64,
@@ -488,6 +492,7 @@ fn default_node_args() -> NodeArgs {
         port: 7001,
         max_message_bytes: 2_097_152,
         storage_provide: None,
+        storage_client: false,
         block_time_ms: 5_000,
         rpc_port: 8989,
         rpc_host: IpAddr::V4(Ipv4Addr::LOCALHOST),
@@ -770,6 +775,21 @@ async fn main() -> Result<(), String> {
         .into_iter()
         .filter(|address| multiaddr_peer_id(address).as_ref() != Some(&local_peer_id))
         .collect();
+    // 지갑 내장 코어(일반 모드, RPC가 localhost)에서만 파일 올리기·복원 RPC를 켭니다.
+    let storage_client = (is_client || args.storage_client) && args.rpc_host.is_loopback();
+    let storage_accept = args
+        .storage_provide
+        .as_ref()
+        .map(|_| ieum_chain::network::StorageAccept::default());
+    let storage_transfer: Option<ieum_chain::storage_transfer::SharedTransfer> =
+        (storage_client || args.storage_provide.is_some()).then(|| {
+            std::sync::Arc::new(std::sync::Mutex::new(
+                ieum_chain::storage_transfer::StorageTransfer::new(
+                    PathBuf::from("data/storage-outbox"),
+                    args.storage_provide.clone(),
+                ),
+            ))
+        });
     if let Some(dir) = &args.storage_provide {
         log_info!(
             "[파일 저장 제공자] 보관 폴더 {}에서 블록 확인에 답합니다.",
@@ -788,6 +808,7 @@ async fn main() -> Result<(), String> {
         idle_timeout: Duration::from_secs(120),
         ban_duration: Duration::from_secs(10 * 60),
         storage_dir: args.storage_provide.clone(),
+        storage_accept: storage_accept.clone(),
     };
     let startup_peers = config.bootstrap_peers.clone();
     let (peer_id, commands, mut events) = P2pNode::new(config).run().await?;
@@ -812,6 +833,9 @@ async fn main() -> Result<(), String> {
     };
     let rpc_server = RpcServer::new(rpc_config);
     let rpc = rpc_server.node_handle();
+    if storage_client && let Some(transfer) = &storage_transfer {
+        rpc.set_storage_transfer(std::sync::Arc::clone(transfer))?;
+    }
     let mut rpc_task = tokio::spawn(rpc_server.run());
     if !is_client && validators.len() < 4 {
         log_info!(
@@ -840,8 +864,10 @@ async fn main() -> Result<(), String> {
         && validators
             .iter()
             .any(|validator| validator.id == local_validator_address);
-    if args.storage_provide.is_some() && local_is_validator {
-        return Err("메인 노드(검증자)에서는 파일 저장 제공자 모드를 켤 수 없습니다.".into());
+    if (args.storage_provide.is_some() || args.storage_client) && local_is_validator {
+        return Err(
+            "메인 노드(검증자)에서는 파일 저장 제공자·클라이언트 모드를 켤 수 없습니다.".into(),
+        );
     }
     if !is_client {
         if local_is_validator {
@@ -1003,6 +1029,9 @@ async fn main() -> Result<(), String> {
     let mut consensus_was_active = false;
     // 연결 직후에도 별도로 전송하므로 주기 공지는 복구용 저빈도 heartbeat만 사용합니다.
     let mut registration_tick = tokio::time::interval(Duration::from_secs(60));
+    // 조각 전송은 응답마다 이어 보내고, 1초 주기로 새 작업·재시도를 챙깁니다.
+    let mut storage_transfer_tick = tokio::time::interval(Duration::from_secs(1));
+    let mut storage_duty_at = 0u64;
     let auto_update = ieum_chain::updater::AutoUpdateConfig::discover()?;
     if let Some((path, config)) = &auto_update {
         log_info!(
@@ -1103,6 +1132,30 @@ async fn main() -> Result<(), String> {
                 commands.send(NetworkCommand::PublishUpdateAvailable {
                     version: ieum_chain::IEUM_DISPLAY_VERSION.to_string(),
                 }).await.map_err(|error| error.to_string())?;
+            }
+            _ = storage_transfer_tick.tick(), if storage_transfer.is_some() => {
+                if upgrades.version_at(consensus.chain.tip_height().saturating_add(1))
+                    >= ieum_chain::storage_market::STORAGE_PROTOCOL_VERSION
+                    && let Some(transfer) = &storage_transfer
+                {
+                    let now = unix_timestamp();
+                    if let (Some(dir), Some(accept)) = (&args.storage_provide, &storage_accept)
+                        && now >= storage_duty_at
+                    {
+                        storage_duty_at = now + 15;
+                        if let Err(error) = storage_provider_duties(
+                            dir,
+                            accept,
+                            transfer,
+                            &consensus.chain.staking().storage,
+                            &reward_address,
+                            now,
+                        ) {
+                            ieum_chain::logger::write_repeated_error(&format!("[파일 보관 관리 실패] {error}"));
+                        }
+                    }
+                    send_storage_chunks(transfer, &node_reward_registrations, &commands).await?;
+                }
             }
             _ = registration_tick.tick() => {
                 if !consensus
@@ -2107,6 +2160,18 @@ async fn main() -> Result<(), String> {
                             ieum_chain::logger::write_repeated_error(&format!("[NAT 접근성 기록 실패] {error}"));
                         }
                     }
+                    Some(NetworkEvent::StorageChunkReceived { request_id, result, .. }) => {
+                        if let Some(transfer) = &storage_transfer {
+                            let finished = transfer
+                                .lock()
+                                .ok()
+                                .and_then(|mut transfer| transfer.on_response(request_id, result));
+                            if let Some(message) = finished {
+                                log_info!("{message}");
+                            }
+                            send_storage_chunks(transfer, &node_reward_registrations, &commands).await?;
+                        }
+                    }
                     Some(event) => log_info!("{event}"),
                     None => {
                         rpc_task.abort();
@@ -2969,6 +3034,92 @@ fn unix_timestamp() -> u64 {
 
 struct InstanceGuard {
     _listener: TcpListener,
+}
+
+/// 보낼 조각 요청을 꺼내 P2P로 보냅니다. 상대는 지갑 서명으로 확인된 (주소 → PeerId)로 찾습니다.
+async fn send_storage_chunks(
+    transfer: &ieum_chain::storage_transfer::SharedTransfer,
+    registrations: &BTreeMap<String, NodeRewardRegistration>,
+    commands: &tokio::sync::mpsc::Sender<NetworkCommand>,
+) -> Result<(), String> {
+    let peers = registrations
+        .values()
+        .map(|registration| {
+            (
+                registration.reward_address.clone(),
+                registration.peer_id.clone(),
+            )
+        })
+        .collect::<HashMap<_, _>>();
+    let requests = transfer
+        .lock()
+        .map(|mut transfer| transfer.poll(&peers))
+        .unwrap_or_default();
+    for (request_id, peer, request) in requests {
+        let Ok(peer) = peer.parse::<libp2p::PeerId>() else {
+            continue;
+        };
+        commands
+            .send(NetworkCommand::RequestStorageChunk {
+                peer,
+                request_id,
+                request,
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// 제공자: 받아도 되는 계약 목록 갱신, 30분 지나도 없는 파일 복구 시작, 끝난 계약 파일 정리.
+fn storage_provider_duties(
+    dir: &Path,
+    accept: &ieum_chain::network::StorageAccept,
+    transfer: &ieum_chain::storage_transfer::SharedTransfer,
+    market: &ieum_chain::storage_market::StorageState,
+    me: &str,
+    now: u64,
+) -> Result<(), String> {
+    use ieum_chain::storage_transfer::{JobKind, provider_duties, provider_stale};
+    let store = ieum_storage::store::ChunkStore::open(dir, u64::MAX)?;
+    let (roots, missing) = provider_duties(market, me, now, |root| store.has(root));
+    let capacity_bytes = market
+        .providers
+        .get(me)
+        .map(|provider| {
+            provider
+                .capacity_gib
+                .saturating_mul(ieum_chain::storage_market::GIB)
+        })
+        .unwrap_or(0);
+    *accept
+        .write()
+        .map_err(|_| "수신 목록 잠금 실패".to_string())? = ieum_chain::network::StorageAcceptList {
+        roots,
+        capacity_bytes,
+    };
+    let mut transfer = transfer
+        .lock()
+        .map_err(|_| "전송 상태 잠금 실패".to_string())?;
+    for deal in missing.into_iter().take(2) {
+        if !transfer.has_running(&JobKind::Repair, &deal.merkle_root) {
+            transfer.start_repair(deal, me)?;
+            log_info!(
+                "[파일 복구 시작] {} · 다른 replica에서 받아 옵니다.",
+                deal.merkle_root
+            );
+        }
+    }
+    let stored: Vec<String> = store
+        .list()?
+        .into_iter()
+        .map(|manifest| manifest.root_hex)
+        .collect();
+    for root in provider_stale(market, me, now, &stored) {
+        store.remove(&root)?;
+        log_info!("[파일 정리] 계약이 끝난 {root}를 지웠습니다.");
+    }
+    Ok(())
 }
 
 fn acquire_instance_guard(is_client: bool) -> Result<InstanceGuard, String> {
