@@ -817,7 +817,13 @@ async fn main() -> Result<(), String> {
     let validator_interest_policy =
         ieum_chain::ValidatorInterestPolicy::load(&args.validator_interest_config)?;
     let holder_reward_policy = ieum_chain::HolderRewardPolicy::load(&args.holder_rewards_config)?;
-    let upgrades = UpgradeSchedule::load("config/upgrades.json")?;
+    let (upgrades, upgrades_source) =
+        UpgradeSchedule::load_for_chain("config/upgrades.json", genesis.chain_id)?;
+    if upgrades_source == "built-in" {
+        log_info!(
+            "[업그레이드 일정] config/upgrades.json이 없어 릴리스에 내장된 메인넷 일정을 씁니다."
+        );
+    }
     let rpc_config = RpcConfig {
         listen_ip: args.rpc_host,
         port: args.rpc_port,

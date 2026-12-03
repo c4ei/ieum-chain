@@ -9,6 +9,10 @@ pub struct ProtocolUpgrade {
     pub protocol_version: u32,
 }
 
+const MAINNET_CHAIN_ID: u64 = 21_004;
+/// 운영 4노드의 `config/upgrades.json`과 같아야 합니다. 새 업그레이드는 양쪽에 같은 높이로 넣습니다.
+const MAINNET_UPGRADES: &str = include_str!("../config/upgrades_mainnet.json");
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct UpgradeSchedule {
     pub upgrades: Vec<ProtocolUpgrade>,
@@ -21,8 +25,31 @@ impl UpgradeSchedule {
             return Ok(Self::default());
         }
         let bytes = fs::read(path).map_err(|error| error.to_string())?;
+        Self::parse(&bytes)
+    }
+
+    /// 메인넷 일반 노드(지갑 내장 Core 등)는 `upgrades.json`이 없어 v1로 검증하다 이후 블록을
+    /// 거절할 수 있습니다. 파일이 없으면 릴리스에 넣은 메인넷 일정을 쓰고, 있으면 파일을 그대로 씁니다
+    /// (서버는 운영자가 파일로 관리합니다).
+    pub fn load_for_chain(
+        path: impl AsRef<Path>,
+        chain_id: u64,
+    ) -> Result<(Self, &'static str), String> {
+        let path = path.as_ref();
+        if path.exists() || chain_id != MAINNET_CHAIN_ID {
+            return Ok((Self::load(path)?, "file"));
+        }
+        Ok((Self::mainnet(), "built-in"))
+    }
+
+    pub fn mainnet() -> Self {
+        Self::parse(MAINNET_UPGRADES.as_bytes())
+            .expect("내장 메인넷 업그레이드 일정은 항상 올바릅니다.")
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
         let mut schedule: Self =
-            serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+            serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
         schedule
             .upgrades
             .sort_by_key(|upgrade| upgrade.activation_height);
@@ -51,5 +78,39 @@ impl UpgradeSchedule {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mainnet_client_without_file_uses_built_in_schedule() {
+        let missing =
+            std::env::temp_dir().join(format!("ieum-no-upgrades-{}.json", std::process::id()));
+        let (schedule, source) = UpgradeSchedule::load_for_chain(&missing, 21_004).unwrap();
+        assert_eq!(source, "built-in");
+        assert_eq!(schedule.version_at(22), 1);
+        assert_eq!(schedule.version_at(23), 3);
+        assert_eq!(schedule.version_at(207), 7);
+        assert_eq!(schedule.version_at(259), 7);
+        assert_eq!(schedule.version_at(260), 8);
+        let (test_schedule, source) = UpgradeSchedule::load_for_chain(&missing, 21_005).unwrap();
+        assert_eq!((source, test_schedule.version_at(1_000_000)), ("file", 1));
+    }
+
+    #[test]
+    fn existing_file_wins_over_built_in_schedule() {
+        let path = std::env::temp_dir().join(format!("ieum-upgrades-{}.json", std::process::id()));
+        fs::write(
+            &path,
+            r#"{"upgrades":[{"name":"x","activation_height":5,"protocol_version":3}]}"#,
+        )
+        .unwrap();
+        let (schedule, source) = UpgradeSchedule::load_for_chain(&path, 21_004).unwrap();
+        assert_eq!(source, "file");
+        assert_eq!(schedule.version_at(300), 3);
+        let _ = fs::remove_file(path);
     }
 }

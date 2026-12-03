@@ -1,5 +1,13 @@
 # 변경 기록
 
+## 1.0.21.0 - 2026-12-03
+
+- 파일 저장 기능(프로토콜 v8, 메인넷 활성 높이 **260**)을 넣었습니다. 설계·시험 결과는 `docs/STORAGE_SERVICE_DESIGN.md`, 운영 절차는 `docs/VERSION_1.0.21.0_FILE_STORAGE.md`를 봅니다.
+  - 제공자 등록·보관 계약·환불·탈퇴, 검증자의 하루 보관 확인(4 KiB 블록 증명)과 정산, 3일 연속 실패 시 담보 10% 삭감·replica 교체가 들어갑니다.
+  - 사용자 PC 암호화, P2P 조각 전송(`/ieum/storage-chunk/1`), 복원, 제공자 자동 복구가 들어갑니다.
+  - 메인 검증자는 파일을 보관하지 않으며 `--storage-provide`·`--storage-client`를 켤 수 없습니다.
+- 메인넷 업그레이드 일정을 바이너리에 내장했습니다(`config/upgrades_mainnet.json`). `config/upgrades.json`이 없는 일반 노드(지갑 내장 Core 등)는 이 일정을 써서 v3~v8 블록을 서버와 같은 규칙으로 검증합니다. 파일이 있으면(운영 서버) 파일을 그대로 씁니다.
+
 ## 1.0.20.0 - 2026-12-02
 
 - 노드 보상을 사용자 지갑 주소로 받는 연결 파일 `data/keys/reward_link.json`을 추가했습니다.
