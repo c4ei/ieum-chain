@@ -344,6 +344,10 @@ v1.0.20.0부터 노드 보상을 내 지갑 주소로 받을 수 있습니다. N
 틀리면 오류만 남긴 채 `node_wallet.keystore` 주소로 받습니다. 파일을 지우면 노드 지갑으로 돌아갑니다.
 노드 지갑에 쌓인 잠긴 적립은 옮겨지지 않습니다. `reward address`/`reward send`는 계속 노드 지갑을 다룹니다.
 
+v1.0.21.0부터 파일 저장(프로토콜 v8, 메인넷 높이 260)이 들어갑니다. 파일은 사용자 PC에서 암호화되어
+일반 PC 제공자 3곳에 보관되고, 메인 검증자는 보관하지 않습니다. 운영 절차는
+`docs/VERSION_1.0.21.0_FILE_STORAGE.md`, 설계는 `docs/STORAGE_SERVICE_DESIGN.md`를 봅니다.
+
 CLI와 `personal_newAccount`/`personal_importRawKey` RPC는 동일한
 `data/keystore`를 사용합니다. v0.21.11부터 새 파일은
 `UTC--timestamp--주소` 형식으로 계정별 누적되며 기존 `주소.json`도 계속 읽습니다.

@@ -1,0 +1,10 @@
+{
+  "upgrades": [
+    { "name": "staking-v1", "activation_height": 23, "protocol_version": 3 },
+    { "name": "evm-v1", "activation_height": 122, "protocol_version": 4 },
+    { "name": "node-accrual-v5", "activation_height": 175, "protocol_version": 5 },
+    { "name": "web-accrual-recovery-v6", "activation_height": 191, "protocol_version": 6 },
+    { "name": "accrual-new-address-limit-v7", "activation_height": 207, "protocol_version": 7 },
+    { "name": "storage-v8", "activation_height": 260, "protocol_version": 8 }
+  ]
+}
