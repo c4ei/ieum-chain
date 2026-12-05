@@ -118,7 +118,7 @@ pub fn calculate_payments(
     let mut accounts: Vec<_> = balances
         .iter()
         .filter(|(address, balance)| {
-            address.starts_with("0x")
+            (address.starts_with("0x") || crate::pq::is_pq_address(address))
                 && **balance >= policy.minimum_balance
                 && !excluded.contains(&address.to_ascii_lowercase())
         })

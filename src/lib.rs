@@ -26,6 +26,7 @@ pub mod node_key;
 pub mod node_wallet_keystore;
 pub mod operations;
 pub mod peer_guard;
+pub mod pq;
 pub mod raw_transaction;
 pub mod recovery;
 pub mod reward_link;

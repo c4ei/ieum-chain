@@ -21,6 +21,18 @@ pub fn generate_key_file(path: &Path) -> Result<String, String> {
     Ok(Wallet::from_seed(seed).address())
 }
 
+/// 양자내성 검증자 키(ML-DSA-65)를 `ml-dsa-65:<seed>` 한 줄로 저장하고 PQ 주소를 돌려줍니다.
+pub fn generate_pq_key_file(path: &Path) -> Result<String, String> {
+    let key = crate::pq::PqKey::generate(crate::pq::SigScheme::MlDsa65)?;
+    let address = key.address();
+    write_new_file(
+        path,
+        format!("{}\n", crate::pq::encode_key_line(&key)).as_bytes(),
+        true,
+    )?;
+    Ok(address)
+}
+
 pub fn public_key_from_file(path: &Path) -> Result<String, String> {
     Ok(wallet_from_file(path)?.address())
 }
@@ -28,7 +40,15 @@ pub fn public_key_from_file(path: &Path) -> Result<String, String> {
 pub fn wallet_from_file(path: &Path) -> Result<Wallet, String> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("검증자 키 파일 읽기 실패({}): {error}", path.display()))?;
-    let seed = parse_seed(&text)?;
+    wallet_from_text(&text)
+}
+
+/// Ed25519 seed hex 한 줄 또는 `ml-dsa-65:<seed>` 한 줄을 읽습니다.
+pub fn wallet_from_text(text: &str) -> Result<Wallet, String> {
+    if let Some(key) = crate::pq::parse_key_line(text) {
+        return Ok(Wallet::from_pq_key(key?));
+    }
+    let seed = parse_seed(text)?;
     Ok(Wallet::from_seed(seed))
 }
 
@@ -81,6 +101,13 @@ fn parse_seed(value: &str) -> Result<[u8; 32], String> {
 }
 
 fn normalize_public_key(value: &str) -> Result<String, String> {
+    let trimmed = value.trim();
+    if trimmed.starts_with("ieum1") {
+        return match crate::pq::pq_address_scheme(trimmed) {
+            Ok(crate::pq::SigScheme::MlDsa65) => Ok(trimmed.to_string()),
+            _ => Err("PQ 검증자 ID는 ML-DSA-65 ieum1 주소여야 합니다.".into()),
+        };
+    }
     let normalized = value.trim().trim_start_matches("0x").to_ascii_lowercase();
     let bytes = hex::decode(&normalized)
         .map_err(|_| "검증자 공개키는 32바이트 hex여야 합니다.".to_string())?;
@@ -141,6 +168,35 @@ mod tests {
         assert_eq!(generated, public_key_from_file(&path).unwrap());
         assert_eq!(fs::read_to_string(&path).unwrap().trim().len(), 64);
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn pq_validator_key_file_round_trip_and_config() {
+        let path = temp_path("validator-pq.key");
+        let generated = generate_pq_key_file(&path).unwrap();
+        assert!(generated.starts_with("ieum1"));
+        assert_eq!(generated, public_key_from_file(&path).unwrap());
+        assert!(fs::read_to_string(&path).unwrap().starts_with("ml-dsa-65:"));
+        let wallet = wallet_from_file(&path).unwrap();
+        let signature = wallet.sign_bytes(b"dummy");
+        crate::wallet::verify_signature(&generated, b"dummy", &signature).unwrap();
+        fs::remove_file(path).unwrap();
+
+        let config = temp_path("validators-pq.json");
+        let ids: Vec<_> = (1..=4u8)
+            .map(|seed| {
+                Wallet::from_pq_seed(crate::pq::SigScheme::MlDsa65, [seed; 32])
+                    .unwrap()
+                    .address()
+            })
+            .collect();
+        create_validators_config(&config, &ids, 100).unwrap();
+        let account44 = Wallet::from_pq_seed(crate::pq::SigScheme::MlDsa44, [9; 32])
+            .unwrap()
+            .address();
+        let bad = temp_path("validators-pq-bad.json");
+        assert!(create_validators_config(&bad, &[account44], 100).is_err());
+        fs::remove_file(config).unwrap();
     }
 
     #[test]

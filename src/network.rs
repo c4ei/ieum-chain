@@ -150,7 +150,7 @@ impl NodeRewardRegistration {
         if self.reward_signature_hex.is_empty() {
             return Err("보상 주소 소유권 서명이 없습니다.".into());
         }
-        crate::account::verify_account_signature(
+        crate::pq::verify_owner_signature(
             &self.reward_address,
             &Self::bytes_to_sign(&self.reward_address, &self.peer_id),
             &self.reward_signature_hex,

@@ -30,7 +30,7 @@ const DEFAULT_BOOTSTRAP_PEERS: [&str; 4] = [
 ];
 const SERVER_INSTANCE_PORT: u16 = 49_889;
 const CLIENT_INSTANCE_PORT: u16 = 49_890;
-const SUPPORTED_PROTOCOL_VERSION: u32 = 8;
+const SUPPORTED_PROTOCOL_VERSION: u32 = 10;
 
 #[derive(Clone, Debug)]
 struct ServiceObservation {
@@ -221,10 +221,13 @@ enum RewardCommand {
 
 #[derive(Debug, Subcommand)]
 enum AccountCommand {
-    /// 새 secp256k1 계정을 만들고 0x 주소를 출력합니다.
+    /// 새 계정을 만들고 주소를 출력합니다. 기본은 secp256k1(0x), --pq는 ML-DSA-44(ieum1)입니다.
     New {
         #[arg(long, default_value = "data/keystore")]
         keystore_dir: PathBuf,
+        /// 양자내성 ML-DSA-44 계정(ieum1 주소)을 만듭니다. MetaMask에서는 쓸 수 없습니다.
+        #[arg(long)]
+        pq: bool,
         /// 10자 이상 암호 한 줄을 담은 0600 파일. 없으면 이 인스턴스에 자동 생성합니다.
         #[arg(long, default_value = DEFAULT_ACCOUNT_PASSWORD_FILE)]
         password_file: PathBuf,
@@ -313,6 +316,9 @@ enum ValidatorKeyCommand {
         /// 생성할 개인키 파일
         #[arg(long, default_value = "data/keys/consensus_signing.key")]
         output: PathBuf,
+        /// 양자내성 ML-DSA-65 검증자 키(ieum1 ID)를 만듭니다. 새 제네시스에서만 사용합니다.
+        #[arg(long)]
+        pq: bool,
     },
     /// 개인 seed 파일에서 validators.json에 넣을 공개키를 출력합니다.
     Public {
@@ -1549,10 +1555,12 @@ async fn main() -> Result<(), String> {
                         let evm_active = upgrades.version_at(next_height) >= ieum_chain::evm::EVM_PROTOCOL_VERSION;
                         let recovery_active = upgrades.version_at(next_height) >= ieum_chain::node_emission::RECOVERY_PROTOCOL_VERSION;
                         let storage_active = upgrades.version_at(next_height) >= ieum_chain::storage_market::STORAGE_PROTOCOL_VERSION;
+                        let next_protocol = upgrades.version_at(next_height);
                         let (allowed, too_early): (Vec<_>, Vec<_>) = drained.into_iter().partition(|tx| {
                             (evm_active || !matches!(tx.action, ieum_chain::model::TransactionAction::Evm))
                                 && (recovery_active || !matches!(tx.action, ieum_chain::model::TransactionAction::GrantAccrual { .. }))
                                 && (storage_active || !tx.action.is_storage())
+                                && ieum_chain::pq::check_transaction_protocol(tx, next_protocol).is_ok()
                         });
                         // 실제로 적용해 보고 실패하는 거래는 빼서, 확정 뒤 적용 실패로 체인이 멈추지 않게 합니다.
                         let (pending, rejected) = consensus.chain.select_executable(
@@ -2221,8 +2229,12 @@ fn run_recovery_command(command: RecoveryCommand) -> Result<(), String> {
 
 fn run_validator_key_command(command: ValidatorKeyCommand) -> Result<(), String> {
     match command {
-        ValidatorKeyCommand::Generate { output } => {
-            let public_key = ieum_chain::validator_key::generate_key_file(&output)?;
+        ValidatorKeyCommand::Generate { output, pq } => {
+            let public_key = if pq {
+                ieum_chain::validator_key::generate_pq_key_file(&output)?
+            } else {
+                ieum_chain::validator_key::generate_key_file(&output)?
+            };
             println!("검증자 개인키 생성 완료: {}", output.display());
             println!("공개키: {public_key}");
             println!("주의: 개인키 파일을 Git에 커밋하거나 다른 서버와 공유하지 마세요.");
@@ -2571,10 +2583,16 @@ fn run_account_command(command: AccountCommand) -> Result<(), String> {
     match command {
         AccountCommand::New {
             keystore_dir,
+            pq,
             password_file,
         } => {
             let password = load_or_create_account_password(&password_file)?;
             let keystore = Keystore::new(keystore_dir)?;
+            if pq {
+                let key = ieum_chain::pq::PqKey::generate(ieum_chain::pq::SigScheme::MlDsa44)?;
+                println!("{}", keystore.store_pq(&key, password.trim())?);
+                return Ok(());
+            }
             let wallet = AccountWallet::new();
             println!("{}", keystore.store(&wallet, password.trim())?);
             Ok(())
@@ -2615,7 +2633,12 @@ fn run_account_command(command: AccountCommand) -> Result<(), String> {
                     password_file.display()
                 )
             })?;
-            let wallet = Keystore::new(keystore_dir)?.load(&from, password.trim())?;
+            let keystore = Keystore::new(keystore_dir)?;
+            if ieum_chain::pq::is_pq_address(&from) {
+                let wallet = keystore.load_pq(&from, password.trim())?;
+                return send_wallet_balance(&wallet, to, amount, fee, rpc_port);
+            }
+            let wallet = keystore.load(&from, password.trim())?;
             send_wallet_balance(&wallet, to, amount, fee, rpc_port)
         }
         AccountCommand::Balance { address, rpc_port } => {
@@ -2727,13 +2750,14 @@ fn print_rpc_lookup(rpc_port: u16, method: &str, hash: &str) -> Result<(), Strin
 }
 
 fn validate_account_address(address: &str) -> Result<(), String> {
-    if address.starts_with("0x")
-        && address.len() == 42
-        && address[2..].bytes().all(|byte| byte.is_ascii_hexdigit())
+    if ieum_chain::pq::is_pq_address(address)
+        || (address.starts_with("0x")
+            && address.len() == 42
+            && address[2..].bytes().all(|byte| byte.is_ascii_hexdigit()))
     {
         Ok(())
     } else {
-        Err("주소는 0x로 시작하는 40자리 IEUM 계정 주소여야 합니다.".into())
+        Err("주소는 0x로 시작하는 40자리 IEUM 계정 주소 또는 ieum1 PQ 주소여야 합니다.".into())
     }
 }
 
@@ -2798,12 +2822,7 @@ fn send_wallet_balance<W: CliTransferWallet>(
     fee: String,
     rpc_port: u16,
 ) -> Result<(), String> {
-    if !to.starts_with("0x")
-        || to.len() != 42
-        || !to[2..].bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err("받는 주소는 0x로 시작하는 40자리 IEUM 계정 주소여야 합니다.".into());
-    }
+    validate_account_address(&to)?;
     let fee = parse_ieum_amount(&fee)?;
     let balance_response = rpc_call(
         rpc_port,
@@ -2945,11 +2964,7 @@ fn load_validator_wallet(
             path.display()
         )
     })?;
-    let seed: [u8; 32] = hex::decode(value.trim().trim_start_matches("0x"))
-        .map_err(|_| "검증자 키 파일은 32바이트 hex여야 합니다.")?
-        .try_into()
-        .map_err(|_| "검증자 키 파일은 정확히 32바이트여야 합니다.")?;
-    Ok(Wallet::from_seed(seed))
+    ieum_chain::validator_key::wallet_from_text(&value)
 }
 
 #[derive(Debug, Deserialize, Serialize)]

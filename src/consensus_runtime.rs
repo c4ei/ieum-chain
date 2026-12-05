@@ -937,6 +937,9 @@ impl ConsensusRuntime {
         if protocol<3 && (block.transactions.iter().any(|tx|!tx.action.is_transfer()) || block.system_events.iter().any(|event|matches!(&event.action,crate::scheduled_event::ScheduledEventAction::DoubleVoteSlash{..}|crate::scheduled_event::ScheduledEventAction::DelegationDailyReward{..}|crate::scheduled_event::ScheduledEventAction::NodeServiceDailyReward{..}))) {
             return Err("위임·페널티 기능은 프로토콜 v3 활성화 높이 이전에 사용할 수 없습니다.".into());
         }
+        for tx in &block.transactions {
+            crate::pq::check_transaction_protocol(tx, protocol)?;
+        }
         if protocol < crate::evm::EVM_PROTOCOL_VERSION
             && block
                 .transactions
@@ -1572,5 +1575,109 @@ mod tests {
         assert_eq!(recovered.block.hash, first.hash);
         assert_eq!(recovered.valid_round, Some(0));
         assert!(recovered.valid_round_prevotes.len() >= 3);
+    }
+
+    fn pq_schedule(version: u32) -> crate::upgrade::UpgradeSchedule {
+        crate::upgrade::UpgradeSchedule {
+            upgrades: vec![crate::upgrade::ProtocolUpgrade {
+                name: "pq-test".into(),
+                activation_height: 1,
+                protocol_version: version,
+            }],
+        }
+    }
+
+    /// ML-DSA-65 검증자 4명이 ML-DSA-44 계정 거래를 담은 블록을 BFT로 확정한다.
+    fn run_pq_round(
+        version: u32,
+        sender: &Wallet,
+        receiver: &str,
+    ) -> Result<Vec<ConsensusRuntime>, String> {
+        use crate::pq::SigScheme;
+        let validator_key =
+            |value: u8| Wallet::from_pq_seed(SigScheme::MlDsa65, [value; 32]).unwrap();
+        let validators: Vec<_> = (1..=4u8)
+            .map(|value| Validator::new(validator_key(value).address(), 100))
+            .collect();
+        let chain = Blockchain::new(vec![(sender.address(), 1_000_000)]);
+        let mut runtimes: Vec<_> = (1..=4u8)
+            .map(|value| {
+                let mut runtime = ConsensusRuntime::new(
+                    chain.clone(),
+                    validators.clone(),
+                    validator_key(value),
+                    Duration::from_secs(1),
+                )
+                .unwrap();
+                runtime.set_upgrade_schedule(pq_schedule(version));
+                runtime
+            })
+            .collect();
+        let proposer = runtimes
+            .iter()
+            .position(|runtime| runtime.can_make_proposal())
+            .unwrap();
+        let block = Block::new(
+            1,
+            chain.blocks.last().unwrap().hash.clone(),
+            1,
+            runtimes[proposer].validator.address(),
+            vec![sender.sign_transfer(receiver.to_string(), 1_000, 10, 0)],
+        );
+        let proposal = runtimes[proposer].make_proposal(block)?;
+        let mut prevotes = Vec::new();
+        for runtime in &mut runtimes {
+            prevotes.push(runtime.receive_proposal(proposal.clone())?);
+        }
+        let mut precommits = Vec::new();
+        for (index, runtime) in runtimes.iter_mut().enumerate() {
+            for vote in &prevotes {
+                if let Some(next) = runtime.receive_vote(vote.clone())?
+                    && next.validator_id == validators[index].id
+                {
+                    precommits.push(next);
+                }
+            }
+        }
+        for runtime in &mut runtimes {
+            for vote in &precommits {
+                let _ = runtime.receive_vote(vote.clone());
+            }
+        }
+        Ok(runtimes)
+    }
+
+    #[test]
+    fn pq_validators_finalize_block_with_pq_account_transfer() {
+        let alice = Wallet::from_pq_seed(crate::pq::SigScheme::MlDsa44, [21; 32]).unwrap();
+        let bob = Wallet::from_pq_seed(crate::pq::SigScheme::MlDsa44, [22; 32])
+            .unwrap()
+            .address();
+        let runtimes = run_pq_round(crate::pq::PQ_PROTOCOL_VERSION, &alice, &bob).unwrap();
+        for runtime in &runtimes {
+            assert_eq!(runtime.phase(), ConsensusPhase::Finalized);
+        }
+    }
+
+    #[test]
+    fn pq_transfer_is_rejected_before_activation() {
+        let alice = Wallet::from_pq_seed(crate::pq::SigScheme::MlDsa44, [23; 32]).unwrap();
+        let error = run_pq_round(8, &alice, "0x00000000000000000000000000000000000000aa")
+            .err()
+            .unwrap();
+        assert!(error.contains("ieum1"), "{error}");
+    }
+
+    #[test]
+    fn legacy_signature_is_rejected_after_sunset() {
+        let legacy = Wallet::from_seed([24; 32]);
+        let error = run_pq_round(
+            crate::pq::LEGACY_SIGNATURE_SUNSET_PROTOCOL_VERSION,
+            &legacy,
+            "0x00000000000000000000000000000000000000aa",
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("secp256k1"), "{error}");
     }
 }

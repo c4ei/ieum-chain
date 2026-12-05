@@ -75,11 +75,12 @@ impl NodeServiceAttestation {
 
     pub fn verify(&self) -> Result<(), String> {
         if self.peer_id.is_empty()
-            || self.reward_address.len() != 42
-            || !self.reward_address.starts_with("0x")
-            || !self.reward_address[2..]
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit())
+            || !(crate::pq::is_pq_address(&self.reward_address)
+                || (self.reward_address.len() == 42
+                    && self.reward_address.starts_with("0x")
+                    && self.reward_address[2..]
+                        .bytes()
+                        .all(|byte| byte.is_ascii_hexdigit())))
             || self.epoch != self.observed_at / REWARD_EPOCH_SECONDS
             || self.uptime_bps > 10_000
             || self.network_group.is_empty()

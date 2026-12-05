@@ -2167,6 +2167,9 @@ fn resolve_ledger_address(state: &RpcState, address: &str) -> String {
 }
 
 fn normalize_address(address: &str) -> String {
+    if address.starts_with("ieum1") {
+        return address.to_string();
+    }
     format!(
         "0x{}",
         address.trim_start_matches("0x").to_ascii_lowercase()
@@ -2248,6 +2251,13 @@ fn block_json(block: &Block, full_transactions: bool, chain_id: u64) -> Value {
 
 /// 동결 계정과 v6 이전 웹 적립 거래를 제출 단계에서 바로 거절해 이유를 알려 줍니다.
 fn submission_policy(state: &RpcState, transaction: &Transaction) -> Result<(), (i64, String)> {
+    crate::pq::check_transaction_protocol(
+        transaction,
+        state
+            .upgrade_schedule
+            .version_at(state.chain.tip_height().saturating_add(1)),
+    )
+    .map_err(|message| (-32000, message))?;
     let now = unix_now();
     if state
         .chain
@@ -2322,15 +2332,16 @@ fn unix_now() -> u64 {
 }
 
 fn valid_account_address(address: &str) -> Result<(), (i64, String)> {
-    let valid = address.len() == 42
-        && address.starts_with("0x")
-        && address[2..].bytes().all(|byte| byte.is_ascii_hexdigit());
+    let valid = crate::pq::is_pq_address(address)
+        || (address.len() == 42
+            && address.starts_with("0x")
+            && address[2..].bytes().all(|byte| byte.is_ascii_hexdigit()));
     if valid {
         Ok(())
     } else {
         Err((
             -32602,
-            format!("0x로 시작하는 40자리 주소가 필요합니다: {address}"),
+            format!("0x로 시작하는 40자리 주소 또는 ieum1 PQ 주소가 필요합니다: {address}"),
         ))
     }
 }
