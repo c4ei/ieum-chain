@@ -11,11 +11,11 @@ NIST 표준 **ML-DSA (FIPS 204)** 서명과 **ML-KEM (FIPS 203)** 키 교환으�
 | 지금 저장하고 나중에 해독 (HNDL) | X25519 키 교환 → 취약 | **X25519 + ML-KEM 하이브리드** → 둘 다 깨야 해독 |
 | 블록·주소 해시 | SHA-256 · Keccak | 그대로 유지 (그로버 공격에도 128비트 보안) |
 
-`상태: v1.0.23.0 — 검증자 ML-DSA-65 · 재단 ML-DSA-44 · 노드 간 X25519MLKEM768 적용` · 상세 계획 → [`docs/PQC_PLAN.md`](docs/PQC_PLAN.md) · 릴리스 → [`docs/VERSION_1.0.23.0_PQ_GENESIS.md`](docs/VERSION_1.0.23.0_PQ_GENESIS.md)
+`상태: v1.0.24.0 — 검증자 ML-DSA-65 · 재단 ML-DSA-44 · 노드 간 X25519MLKEM768 적용` · 상세 계획 → [`docs/PQC_PLAN.md`](docs/PQC_PLAN.md) · 릴리스 → [`docs/VERSION_1.0.23.0_PQ_GENESIS.md`](docs/VERSION_1.0.23.0_PQ_GENESIS.md)
 
 </div>
 
-> ✅ v1.0.23.0부터 합의 서명(검증자)과 노드 간 키 교환이 양자내성입니다. 사용자 계정은 `ieum1`(ML-DSA-44)과 기존 0x(MetaMask)를 함께 쓰며, 0x는 지갑 전환 뒤 일몰합니다.
+> ✅ v1.0.24.0부터 합의 서명(검증자)과 노드 간 키 교환이 양자내성입니다. 사용자 계정은 `ieum1`(ML-DSA-44)과 기존 0x(MetaMask)를 함께 쓰며, 0x는 지갑 전환 뒤 일몰합니다.
 
 ---
 

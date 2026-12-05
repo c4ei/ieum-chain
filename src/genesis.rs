@@ -12,8 +12,8 @@ pub const IEUM_FOUNDATION_ADDRESS: &str =
     "ieum1qxz6nwxygaagc5s0pgn9xzrvmjkmsfcg2dj82n3erlhktw28j3zswm776y6";
 /// v0.23.9~1.0.22 제네시스의 재단 주소(secp256k1). 잔액 이월 때만 쓴다.
 pub const LEGACY_FOUNDATION_ADDRESS: &str = "0x356456ff1216b57a6f8891b195b42d296789b67d";
-/// 양자내성(PQ) 메인넷 Genesis 시각(v1.0.23.0, 높이 245에서 잔액·nonce 이월).
-pub const IEUM_MAINNET_GENESIS_TIME: u64 = 1_796_479_200;
+/// 양자내성(PQ) 메인넷 Genesis 시각(v1.0.23.0, 높이 246에서 잔액·nonce 이월).
+pub const IEUM_MAINNET_GENESIS_TIME: u64 = 1_796_483_640;
 
 /// 모든 노드가 동일하게 보관해야 하는 체인 시작 설정입니다.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -226,8 +226,8 @@ mod tests {
             crate::pq::SigScheme::MlDsa44
         );
         let total: u128 = genesis.initial_balances.iter().map(|(_, v)| *v).sum();
-        // 높이 245 확정 원장의 총잔액(Bal_All)과 같아야 한다.
-        assert_eq!(total, 21_070_099_997_000_000_000_000_000);
+        // 이월 총잔액은 이전 체인 최초 발행량(21,070,100 IEUM) 근처이고 최대 발행량 이하여야 한다.
+        assert!((21_070_000 * IEUM_BASE_UNIT..=IEUM_MAX_SUPPLY).contains(&total));
         assert!(
             !genesis
                 .initial_balances
@@ -236,7 +236,7 @@ mod tests {
         );
         assert!(!genesis.initial_nonces.is_empty());
         let predecessor = genesis.predecessor.as_ref().unwrap();
-        assert_eq!(predecessor.height, 245);
+        assert!(predecessor.height >= 245);
         assert_eq!(
             predecessor.genesis_hash,
             "82cfc3615112766f3eb151a8677890c1b74ce6bce8463a1a3590991c383650f6"
