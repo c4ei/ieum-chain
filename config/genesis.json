@@ -1,7 +1,7 @@
 {
   "chain_id": 21004,
   "network_name": "ieum-mainnet",
-  "genesis_time": 1796479200,
+  "genesis_time": 1796483640,
   "max_supply": 210000000000000000000000000,
   "initial_balances": [
     [
@@ -58,23 +58,23 @@
     ],
     [
       "9b2cea5fea85568027fd3013d801b00e7a8391fa011692d1980bc15772cb5d0b",
-      10132366229146654793
+      10133754224520654793
     ],
     [
       "cf91fb3db2bac80635129cb54a9f6eaecefca2e100853000033eceb424de3574",
-      10132366229146285656
+      10133754224520285656
     ],
     [
       "d475e3a8a10a569c05c3d6406bb37adc681f5372e5855ffd76d24d5df91cad5d",
-      10132366229145897974
+      10133754224519897974
     ],
     [
       "e15cf544de4227476a8b1ec570094ad43242cdf24939007a25dc2abd94abebe4",
-      10132366229147369510
+      10133754224521369510
     ],
     [
       "ieum1qxz6nwxygaagc5s0pgn9xzrvmjkmsfcg2dj82n3erlhktw28j3zswm776y6",
-      20999959570535083431551954
+      20999959564983101935551954
     ]
   ],
   "locked_addresses": [],
@@ -145,8 +145,8 @@
   ],
   "predecessor": {
     "genesis_hash": "82cfc3615112766f3eb151a8677890c1b74ce6bce8463a1a3590991c383650f6",
-    "height": 245,
-    "block_hash": "30ec21104e824b648d947d091ace6a8afd123f6495cdfc8ab140a52a16bb011a",
+    "height": 246,
+    "block_hash": "49cc2f0a2402ae78ef0f01ef75ea155d7ffb35caa4c6384b521537c010846c5e",
     "state_root": "0000000000000000000000000000000000000000000000000000000000000000"
   }
 }

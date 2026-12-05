@@ -15,7 +15,7 @@
 # 키 내용은 출력하지 않는다.
 set -Eeuo pipefail
 
-TARGET_VERSION="${TARGET_VERSION:-1.0.23.0}"
+TARGET_VERSION="${TARGET_VERSION:-1.0.24.0}"
 REPO="${REPO:-/home/dev/www/ieum-chain}"
 STACK_DIR="${IEUM_STACK_DIR:-/opt/ieum-docker-four-node}"
 COMPOSE_FILE="$STACK_DIR/compose.yml"
