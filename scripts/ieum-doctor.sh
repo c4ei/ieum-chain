@@ -63,7 +63,7 @@ fi
 
 issues=0
 [[ "$chain_id" == "21004" ]] || { echo "[위험] Chain ID가 21004가 아닙니다."; issues=$((issues+1)); }
-[[ "$genesis_hash" == "0x82cfc3615112766f3eb151a8677890c1b74ce6bce8463a1a3590991c383650f6" ]] || { echo "[위험] 운영 Genesis hash가 일치하지 않습니다."; issues=$((issues+1)); }
+[[ "$genesis_hash" == "0x4c7eded0f04919fd9b7906f8570fb58f655bd442e95ade730e0a655990fff4ee" ]] || { echo "[위험] 운영 Genesis hash가 일치하지 않습니다."; issues=$((issues+1)); }
 [[ "$ready" == "true" ]] || { echo "[경고] 아직 송금 가능한 동기화 상태가 아닙니다."; issues=$((issues+1)); }
 [[ "$version" == "0.23.11" ]] || echo "[안내] 노드 버전은 $version 입니다."
 

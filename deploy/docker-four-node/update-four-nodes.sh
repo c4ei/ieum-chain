@@ -23,7 +23,7 @@ PREVIOUS_IMAGE="ieum-chain-local:previous"
 
 # IEUM 운영망 고정값입니다. 다른 체인의 바이너리나 데이터가 섞이면 중단합니다.
 EXPECTED_CHAIN_ID=21004
-EXPECTED_GENESIS="0x82cfc3615112766f3eb151a8677890c1b74ce6bce8463a1a3590991c383650f6"
+EXPECTED_GENESIS="0x4c7eded0f04919fd9b7906f8570fb58f655bd442e95ade730e0a655990fff4ee"
 
 services=(node1 node2 node3 node4)
 containers=(ieum-node1 ieum-node2 ieum-node3 ieum-node4)
