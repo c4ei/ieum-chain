@@ -13,6 +13,23 @@ struct SignRequest {
     payload_hex: String,
 }
 
+/// 외부 signer ID: Ed25519 공개키 32바이트 hex 또는 ML-DSA-65 PQ 주소.
+/// PQ 방식에서 외부 프로그램은 hex(공개키 ‖ 서명)을 돌려줘야 합니다.
+fn validate_signer_id(public_key: &str) -> Result<(), String> {
+    let valid = if public_key.starts_with("ieum1") {
+        crate::pq::is_validator_id(public_key)
+    } else {
+        hex::decode(public_key)
+            .map(|bytes| bytes.len() == 32)
+            .unwrap_or_default()
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err("외부 signer 공개키는 32바이트 Ed25519 hex 또는 ML-DSA-65 PQ 주소여야 합니다.".into())
+    }
+}
+
 #[derive(Debug)]
 pub struct ExternalSigner {
     programs: Vec<PathBuf>,
@@ -32,13 +49,7 @@ impl ExternalSigner {
             ));
         }
         let public_key = public_key.into();
-        if hex::decode(&public_key)
-            .map(|bytes| bytes.len())
-            .unwrap_or_default()
-            != 32
-        {
-            return Err("외부 signer 공개키는 32바이트 Ed25519 hex여야 합니다.".into());
-        }
+        validate_signer_id(&public_key)?;
         Ok(Self {
             programs: vec![program],
             public_key,
@@ -60,13 +71,7 @@ impl ExternalSigner {
             );
         }
         let public_key = public_key.into();
-        if hex::decode(&public_key)
-            .map(|bytes| bytes.len())
-            .unwrap_or_default()
-            != 32
-        {
-            return Err("외부 signer 공개키는 32바이트 Ed25519 hex여야 합니다.".into());
-        }
+        validate_signer_id(&public_key)?;
         Ok(Self {
             programs,
             public_key,

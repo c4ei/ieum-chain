@@ -102,13 +102,11 @@ impl GenesisConfig {
         let mut validator_ids = HashSet::new();
         for validator in &self.validators {
             if validator.voting_power == 0
-                || hex::decode(&validator.id)
-                    .map(|bytes| bytes.len() != 32)
-                    .unwrap_or(true)
+                || !crate::pq::is_validator_id(&validator.id)
                 || !validator_ids.insert(&validator.id)
             {
                 return Err(
-                    "검증자 ID는 고유한 32바이트 Ed25519 공개키이고 투표권은 1 이상이어야 합니다."
+                    "검증자 ID는 고유한 Ed25519 공개키(32바이트 hex) 또는 ML-DSA-65 PQ 주소(ieum1…)이고 투표권은 1 이상이어야 합니다."
                         .into(),
                 );
             }

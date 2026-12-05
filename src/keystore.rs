@@ -36,16 +36,29 @@ impl Keystore {
     }
 
     pub fn store(&self, wallet: &AccountWallet, password: &str) -> Result<String, String> {
+        self.store_secret(&wallet.address(), wallet.private_key_bytes(), password)
+    }
+
+    /// ML-DSA 계정은 32바이트 seed만 암호화해 저장합니다. 주소는 `ieum1…`입니다.
+    pub fn store_pq(&self, key: &crate::pq::PqKey, password: &str) -> Result<String, String> {
+        self.store_secret(&key.address(), key.seed(), password)
+    }
+
+    fn store_secret(
+        &self,
+        address: &str,
+        secret: [u8; 32],
+        password: &str,
+    ) -> Result<String, String> {
         validate_password(password)?;
         let mut salt = [0_u8; 32];
         let mut nonce = [0_u8; 32];
         OsRng.fill_bytes(&mut salt);
         OsRng.fill_bytes(&mut nonce);
         let key = derive_key(password.as_bytes(), &salt, KDF_ROUNDS);
-        let plaintext = wallet.private_key_bytes();
-        let ciphertext = crypt(&plaintext, &key, &nonce);
+        let ciphertext = crypt(&secret, &key, &nonce);
         let mac = calculate_mac(&key, &nonce, &ciphertext);
-        let address = wallet.address();
+        let address = address.to_string();
         let document = KeystoreFile {
             version: 1,
             address: address.clone(),
@@ -64,6 +77,30 @@ impl Keystore {
     }
 
     pub fn load(&self, address: &str, password: &str) -> Result<AccountWallet, String> {
+        let (document, private_key) = self.load_secret(address, password)?;
+        let wallet = AccountWallet::from_private_key(private_key)?;
+        if wallet.address() != document.address {
+            return Err("keystore 주소 검증에 실패했습니다.".into());
+        }
+        Ok(wallet)
+    }
+
+    /// `ieum1…` ML-DSA 계정을 잠금 해제합니다.
+    pub fn load_pq(&self, address: &str, password: &str) -> Result<crate::Wallet, String> {
+        let scheme = crate::pq::pq_address_scheme(address)?;
+        let (document, seed) = self.load_secret(address, password)?;
+        let key = crate::pq::PqKey::from_seed(scheme, seed)?;
+        if key.address() != document.address {
+            return Err("keystore 주소 검증에 실패했습니다.".into());
+        }
+        Ok(crate::Wallet::from_pq_key(key))
+    }
+
+    fn load_secret(
+        &self,
+        address: &str,
+        password: &str,
+    ) -> Result<(KeystoreFile, [u8; 32]), String> {
         let path = self.find_path(address)?;
         let bytes = fs::read(path).map_err(|_| "keystore 파일이 없습니다.")?;
         let document: KeystoreFile =
@@ -84,11 +121,7 @@ impl Keystore {
         let private_key: [u8; 32] = plaintext
             .try_into()
             .map_err(|_| "keystore 개인키 길이가 잘못되었습니다.")?;
-        let wallet = AccountWallet::from_private_key(private_key)?;
-        if wallet.address() != document.address {
-            return Err("keystore 주소 검증에 실패했습니다.".into());
-        }
-        Ok(wallet)
+        Ok((document, private_key))
     }
 
     pub fn addresses(&self) -> Result<Vec<String>, String> {
@@ -112,9 +145,11 @@ impl Keystore {
 
     fn find_path(&self, address: &str) -> Result<PathBuf, String> {
         let normalized = normalize_address(address);
-        let legacy = self.root.join(format!("{}.json", &normalized[2..]));
-        if legacy.exists() {
-            return Ok(legacy);
+        if let Some(hex) = normalized.strip_prefix("0x") {
+            let legacy = self.root.join(format!("{hex}.json"));
+            if legacy.exists() {
+                return Ok(legacy);
+            }
         }
         for entry in fs::read_dir(&self.root).map_err(|error| error.to_string())? {
             let path = entry.map_err(|error| error.to_string())?.path();
@@ -148,6 +183,9 @@ impl Keystore {
 }
 
 fn normalize_address(address: &str) -> String {
+    if address.starts_with("ieum1") {
+        return address.to_string();
+    }
     format!(
         "0x{}",
         address.trim_start_matches("0x").to_ascii_lowercase()
@@ -155,9 +193,10 @@ fn normalize_address(address: &str) -> String {
 }
 
 fn is_address(address: &str) -> bool {
-    address.starts_with("0x")
-        && address.len() == 42
-        && address[2..].bytes().all(|byte| byte.is_ascii_hexdigit())
+    crate::pq::is_pq_address(address)
+        || (address.starts_with("0x")
+            && address.len() == 42
+            && address[2..].bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 fn validate_password(password: &str) -> Result<(), String> {
@@ -261,6 +300,21 @@ mod tests {
                 .to_string_lossy()
                 .starts_with("UTC--")
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pq_keystore_round_trip_lists_and_rejects_wrong_password() {
+        let root = std::env::temp_dir().join(format!("ieum-keystore-pq-{}", std::process::id()));
+        let store = Keystore::new(&root).unwrap();
+        let key = crate::pq::PqKey::from_seed(crate::pq::SigScheme::MlDsa44, [6; 32]).unwrap();
+        let address = store.store_pq(&key, "dummy-password-123").unwrap();
+        assert!(address.starts_with("ieum1"));
+        let wallet = store.load_pq(&address, "dummy-password-123").unwrap();
+        assert_eq!(wallet.address(), address);
+        assert!(store.load_pq(&address, "wrong-password").is_err());
+        assert!(store.load(&address, "dummy-password-123").is_err());
+        assert_eq!(store.addresses().unwrap(), vec![address]);
         let _ = fs::remove_dir_all(root);
     }
 }

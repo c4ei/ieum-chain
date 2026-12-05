@@ -375,8 +375,10 @@ impl StakingState {
 }
 
 pub fn validate_validator(validator: &str) -> Result<(), String> {
-    if validator.len() != 64 || !validator.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err("이음지기 주소는 32바이트 공개키 hex여야 합니다.".into());
+    if !crate::pq::is_validator_id(validator) {
+        return Err(
+            "이음지기 주소는 32바이트 공개키 hex 또는 ML-DSA-65 PQ 주소여야 합니다.".into(),
+        );
     }
     Ok(())
 }

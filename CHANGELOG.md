@@ -1,5 +1,14 @@
 # 변경 기록
 
+## 1.0.22.0 - 2026-12-05
+
+- 양자내성암호(PQC) 1차 릴리스입니다. 상세: `docs/VERSION_1.0.22.0_PQC.md`, 계획: `docs/PQC_PLAN.md`.
+  - P2P QUIC/TLS 1.3 키 교환에 X25519MLKEM768(FIPS 203 ML-KEM-768 + X25519 하이브리드)을 우선 사용합니다. 패치본 `vendor/libp2p-tls`를 씁니다. 구버전 노드와는 X25519로 자동 협상합니다.
+  - ML-DSA(FIPS 204) 서명과 `ieum1` bech32m PQ 주소를 추가했습니다. 계정은 ML-DSA-44, 검증자는 ML-DSA-65입니다.
+  - `account new --pq`, `validator-key generate --pq`, PQ keystore, PQ 노드 보상 주소 연결을 추가했습니다.
+  - 프로토콜 v9(PQ 계정 거래 허용)과 v10(secp256k1·Ed25519 사용자 거래 일몰) 규칙을 넣었습니다. 내장 일정에는 넣지 않아 기존 동작은 같습니다.
+- 블록·상태 해시와 합의 wire는 바뀌지 않습니다. v9를 켜기 전까지 4대를 한 대씩 교체해도 됩니다.
+
 ## 1.0.21.0 - 2026-12-03
 
 - 파일 저장 기능(프로토콜 v8, 메인넷 활성 높이 **260**)을 넣었습니다. 설계·시험 결과는 `docs/STORAGE_SERVICE_DESIGN.md`, 운영 절차는 `docs/VERSION_1.0.21.0_FILE_STORAGE.md`를 봅니다.

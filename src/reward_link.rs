@@ -25,19 +25,13 @@ impl RewardLink {
     /// 이 노드(PeerId)용으로 사용자 지갑이 직접 서명한 연결인지 확인합니다.
     pub fn verify(&self, local_peer_id: &str) -> Result<(), String> {
         // 적립·잔액은 소문자 주소로 기록되므로 대소문자가 섞인 주소는 받지 않습니다.
-        let address = self.reward_address.as_bytes();
-        if address.len() != 42
-            || !self.reward_address.starts_with("0x")
-            || !address[2..]
-                .iter()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(byte))
-        {
-            return Err("보상 주소는 소문자 0x + 40자리 hex여야 합니다.".into());
+        if !crate::pq::is_reward_address(&self.reward_address) {
+            return Err("보상 주소는 소문자 0x + 40자리 hex 또는 ieum1 PQ 주소여야 합니다.".into());
         }
         if self.peer_id != local_peer_id {
             return Err("다른 노드(PeerId)용으로 서명된 연결입니다.".into());
         }
-        crate::account::verify_account_signature(
+        crate::pq::verify_owner_signature(
             &self.reward_address,
             &registration_message(&self.reward_address, &self.peer_id),
             &self.reward_signature_hex,

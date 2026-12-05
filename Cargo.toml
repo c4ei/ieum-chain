@@ -1,6 +1,6 @@
 [package]
 name = "ieum-chain"
-version = "1.0.21-0"
+version = "1.0.22-0"
 edition = "2024"
 
 [dependencies]
@@ -12,6 +12,7 @@ ed25519-dalek = { version = "2.2", features = ["rand_core"] }
 futures = "0.3"
 hex = "0.4"
 ieum-storage = { path = "ieum-storage" }
+libcrux-ml-dsa = { version = "0.0.12", default-features = false, features = ["std", "mldsa44", "mldsa65"] }
 k256 = { version = "0.13", features = ["ecdsa"] }
 libp2p = { version = "0.56", features = [
     "tokio",
@@ -28,6 +29,7 @@ libp2p = { version = "0.56", features = [
     "ping",
     "noise",
     "request-response",
+    "tls",
     "cbor",
     "macros",
     "yamux",
@@ -43,3 +45,12 @@ sha2 = "0.10"
 sha3 = "0.10"
 tokio = { version = "1.47", features = ["full"] }
 zstd = "0.13"
+
+[dev-dependencies]
+# P2P TLS 핸드셰이크가 실제로 X25519MLKEM768을 협상하는지 검증합니다.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+
+# P2P QUIC/TLS 1.3 키 교환에 X25519MLKEM768(양자내성 하이브리드)을 넣은 패치본입니다.
+# 근거와 제거 조건: vendor/libp2p-tls/IEUM_PATCH.md
+[patch.crates-io]
+libp2p-tls = { path = "vendor/libp2p-tls" }

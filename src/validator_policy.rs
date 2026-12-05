@@ -203,11 +203,10 @@ impl ValidatorPolicy {
 }
 
 fn validate_candidate(candidate: &ValidatorCandidate) -> Result<(), String> {
-    if hex::decode(&candidate.validator_id)
-        .map(|bytes| bytes.len() != 32)
-        .unwrap_or(true)
-    {
-        return Err("검증자 ID는 32바이트 Ed25519 공개키 hex여야 합니다.".into());
+    if !crate::pq::is_validator_id(&candidate.validator_id) {
+        return Err(
+            "검증자 ID는 32바이트 Ed25519 공개키 hex 또는 ML-DSA-65 PQ 주소여야 합니다.".into(),
+        );
     }
     let account = candidate.stake_account.trim_start_matches("0x");
     if account.len() != 40 || hex::decode(account).is_err() {
