@@ -362,6 +362,14 @@ struct NodeArgs {
     #[arg(long = "git_action_test", default_value_t = false)]
     git_action_test: bool,
 
+    /// --git_action_test에서 ML-DSA-65 검증자(PQ 제네시스)로 시험망을 띄웁니다.
+    #[arg(
+        long = "git_action_test_pq",
+        default_value_t = false,
+        requires = "git_action_test"
+    )]
+    git_action_test_pq: bool,
+
     /// QUIC UDP 리스닝 포트
     #[arg(long, default_value_t = 7001)]
     port: u16,
@@ -495,6 +503,7 @@ struct ClientArgs {
 fn default_node_args() -> NodeArgs {
     NodeArgs {
         git_action_test: false,
+        git_action_test_pq: false,
         port: 7001,
         max_message_bytes: 2_097_152,
         storage_provide: None,
@@ -695,7 +704,9 @@ async fn main() -> Result<(), String> {
     if args.validator_index > 4 && !args.git_action_test {
         return Err("검증자 번호 5~8은 --git_action_test 시험망에서만 쓸 수 있습니다.".into());
     }
-    let genesis_source = if args.git_action_test {
+    let genesis_source = if args.git_action_test_pq {
+        include_str!("../config/genesis_test_pq.json")
+    } else if args.git_action_test {
         include_str!("../config/genesis_test.json")
     } else {
         include_str!("../config/genesis.json")
@@ -742,6 +753,17 @@ async fn main() -> Result<(), String> {
                 backup.display()
             );
         }
+        if genesis.is_post_quantum()
+            && let Some(backup) = installation::align_validators_config_with_genesis(
+                &args.validators_config,
+                &genesis,
+            )?
+        {
+            log_info!(
+                "[PQ 제네시스] 옛 검증자 설정을 보존하고 제네시스 검증자로 바꿨습니다: {}",
+                backup.display()
+            );
+        }
     }
     if !is_client {
         init_server_log("data/logs/ieum-chain.log")?;
@@ -754,6 +776,9 @@ async fn main() -> Result<(), String> {
             Path::new("config/upgrades.json"),
             args.allow_insecure_test_keys,
         )?;
+        if args.git_action_test_pq {
+            installation::align_validators_config_with_genesis(&args.validators_config, &genesis)?;
+        }
     }
     prepare_ports(&mut args, is_client)?;
     if let (Some(url), Some(public_key)) = (
@@ -823,8 +848,16 @@ async fn main() -> Result<(), String> {
     let validator_interest_policy =
         ieum_chain::ValidatorInterestPolicy::load(&args.validator_interest_config)?;
     let holder_reward_policy = ieum_chain::HolderRewardPolicy::load(&args.holder_rewards_config)?;
-    let (upgrades, upgrades_source) =
-        UpgradeSchedule::load_for_chain("config/upgrades.json", genesis.chain_id)?;
+    let (upgrades, upgrades_source) = if genesis.upgrades.is_empty() {
+        UpgradeSchedule::load_for_chain("config/upgrades.json", genesis.chain_id)?
+    } else {
+        (UpgradeSchedule::from_genesis(&genesis.upgrades), "genesis")
+    };
+    if upgrades_source == "genesis" {
+        log_info!(
+            "[업그레이드 일정] 제네시스에 고정된 일정을 씁니다. config/upgrades.json은 무시합니다."
+        );
+    }
     if upgrades_source == "built-in" {
         log_info!(
             "[업그레이드 일정] config/upgrades.json이 없어 릴리스에 내장된 메인넷 일정을 씁니다."
@@ -868,6 +901,7 @@ async fn main() -> Result<(), String> {
             &args.validator_key,
             args.validator_index,
             args.allow_insecure_test_keys,
+            args.git_action_test_pq,
         )?
         .into()
     };
@@ -2950,12 +2984,19 @@ fn load_validator_wallet(
     path: &Path,
     index: u8,
     allow_insecure_test_keys: bool,
+    post_quantum_test: bool,
 ) -> Result<Wallet, String> {
     if allow_insecure_test_keys {
         log_info!(
             "[경고] 고정 개발 검증자 키 {}번을 사용합니다. 실제 자산을 넣지 마세요.",
             index
         );
+        if post_quantum_test {
+            return Wallet::from_pq_seed(
+                ieum_chain::pq::SigScheme::MlDsa65,
+                testnet_validator_seed(index),
+            );
+        }
         return Ok(Wallet::from_seed(testnet_validator_seed(index)));
     }
     let value = fs::read_to_string(path).map_err(|error| {

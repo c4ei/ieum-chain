@@ -1,65 +1,152 @@
 {
   "chain_id": 21004,
   "network_name": "ieum-mainnet",
-  "genesis_time": 1787238000,
+  "genesis_time": 1796479200,
   "max_supply": 210000000000000000000000000,
   "initial_balances": [
     [
-      "0xAda04f6eA65dc31079825e47296d0737A4594696",
+      "0x13f3e36f5a1c24215bd910d01c567e6dd62d12b7",
       10000000000000000000000
     ],
     [
-      "0xbcDf32f90E36d8D0883AC5aC8A46A7c575eAF507",
+      "0x28c1da651c61d88902883adccc7df0ed2ed8931d",
       10000000000000000000000
     ],
     [
-      "0x356456fF1216B57a6f8891B195b42d296789B67D",
-      21000000000000000000000000
+      "0x2e261a4692d6868fad506802e6d1ede60d470ff4",
+      1649999999999764265
     ],
     [
-      "0x28c1da651c61d88902883adcCc7Df0Ed2Ed8931D",
+      "0x475e2f4e40dbd34370e4fce61ddff5ff1f2ea817",
+      100009999997289684997
+    ],
+    [
+      "0x7ea8c617ad2635fa7bcfbb66056c3280df0987f4",
       10000000000000000000000
     ],
     [
-      "0x7ea8C617Ad2635fA7bCFbb66056C3280df0987f4",
+      "0x97903d9f35c6730be5ec823350a43f24bd3b06f6",
+      1001000000000000000
+    ],
+    [
+      "0xada04f6ea65dc31079825e47296d0737a4594696",
+      10000020598136010000003
+    ],
+    [
+      "0xb8b42c00f6ee12aaf140fa2689197a93000b6757",
+      3429366700000000
+    ],
+    [
+      "0xbcdf32f90e36d8d0883ac5ac8a46a7c575eaf507",
       10000000000000000000000
     ],
     [
-      "0xc30de1Af9fF76455ecb6B827384381501EBFDC55",
+      "0xc23104a7dbd6c6616251728018ba4106d57a154b",
+      9996210972499983808341
+    ],
+    [
+      "0xc30de1af9ff76455ecb6b827384381501ebfdc55",
       10000000000000000000000
     ],
     [
-      "0x13F3E36F5A1c24215BD910d01c567e6DD62D12b7",
-      10000000000000000000000
+      "0xdca753bb59c0c23c7a490580ddb127eb723dea33",
+      1000000000000000000
     ],
     [
-      "0xc23104A7Dbd6C6616251728018bA4106D57a154b",
-      10000000000000000000000
+      "0xf39863e100844aa28b732d011b04bb586712fc31",
+      999999998982507
     ],
     [
-      "0x475e2f4e40Dbd34370e4fce61ddFF5Ff1F2eA817",
-      100000000000000000000
+      "9b2cea5fea85568027fd3013d801b00e7a8391fa011692d1980bc15772cb5d0b",
+      10132366229146654793
+    ],
+    [
+      "cf91fb3db2bac80635129cb54a9f6eaecefca2e100853000033eceb424de3574",
+      10132366229146285656
+    ],
+    [
+      "d475e3a8a10a569c05c3d6406bb37adc681f5372e5855ffd76d24d5df91cad5d",
+      10132366229145897974
+    ],
+    [
+      "e15cf544de4227476a8b1ec570094ad43242cdf24939007a25dc2abd94abebe4",
+      10132366229147369510
+    ],
+    [
+      "ieum1qxz6nwxygaagc5s0pgn9xzrvmjkmsfcg2dj82n3erlhktw28j3zswm776y6",
+      20999959570535083431551954
     ]
   ],
   "locked_addresses": [],
   "validators": [
     {
-      "id": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "id": "ieum1qtze9fkea4e7jnedt7hflxks0kupjvklnq8fhnpgqw35sak4emfgvflwzhf",
       "voting_power": 100
     },
     {
-      "id": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+      "id": "ieum1qglr6y2lk8xskfjy3yldlsphwsdnsnf9y4w9lsyyyjkpjn9lwyd56a69f85",
       "voting_power": 100
     },
     {
-      "id": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1",
+      "id": "ieum1qfv8n5s6vmp377jjkjqps8fa430mwlq4fam2rnnsa9sjj4njcrwhgw999aq",
       "voting_power": 100
     },
     {
-      "id": "ca93ac1705187071d67b83c7ff0efe8108e8ec4530575d7726879333dbdabe7c",
+      "id": "ieum1q20af0lfksn3c8dl7hz2l34med4mj8wg5cqsk564jwv3ghwl2dgmk97hx6r",
       "voting_power": 100
     }
   ],
   "max_block_bytes": 1048576,
-  "max_active_block_bytes": 99000000
+  "max_active_block_bytes": 99000000,
+  "initial_nonces": [
+    [
+      "0x2e261a4692d6868fad506802e6d1ede60d470ff4",
+      3
+    ],
+    [
+      "0x475e2f4e40dbd34370e4fce61ddff5ff1f2ea817",
+      15
+    ],
+    [
+      "0x4ab0530507b25be3e07c2245958ffc1f8b0fd8fd",
+      2
+    ],
+    [
+      "0xaa97eab06e92024867b6b2a4ca7c63ae92780216",
+      5
+    ],
+    [
+      "0xc23104a7dbd6c6616251728018ba4106d57a154b",
+      120
+    ],
+    [
+      "0xdeeaf74218cfc9f227ae4cf26500402e1a952f80",
+      4
+    ],
+    [
+      "0xea59c10664d37e014c9588d5c5b121b74bd34256",
+      5
+    ],
+    [
+      "0xee0f4c125b423c7dd0d0f80ebfb7bc92c84e909b",
+      5
+    ],
+    [
+      "0xf39863e100844aa28b732d011b04bb586712fc31",
+      4
+    ]
+  ],
+  "upgrades": [
+    {
+      "name": "pq-genesis-v9",
+      "activation_height": 1,
+      "protocol_version": 9
+    }
+  ],
+  "predecessor": {
+    "genesis_hash": "82cfc3615112766f3eb151a8677890c1b74ce6bce8463a1a3590991c383650f6",
+    "height": 245,
+    "block_hash": "30ec21104e824b648d947d091ace6a8afd123f6495cdfc8ab140a52a16bb011a",
+    "state_root": "0000000000000000000000000000000000000000000000000000000000000000"
+  }
 }

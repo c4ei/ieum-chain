@@ -11,11 +11,11 @@ NIST 표준 **ML-DSA (FIPS 204)** 서명과 **ML-KEM (FIPS 203)** 키 교환으�
 | 지금 저장하고 나중에 해독 (HNDL) | X25519 키 교환 → 취약 | **X25519 + ML-KEM 하이브리드** → 둘 다 깨야 해독 |
 | 블록·주소 해시 | SHA-256 · Keccak | 그대로 유지 (그로버 공격에도 128비트 보안) |
 
-`상태: v1.0.22.0 — P2P 하이브리드 키 교환 적용 · ML-DSA 서명 탑재(활성화 대기)` · 상세 계획 → [`docs/PQC_PLAN.md`](docs/PQC_PLAN.md) · 릴리스 → [`docs/VERSION_1.0.22.0_PQC.md`](docs/VERSION_1.0.22.0_PQC.md)
+`상태: v1.0.23.0 — 검증자 ML-DSA-65 · 재단 ML-DSA-44 · 노드 간 X25519MLKEM768 적용` · 상세 계획 → [`docs/PQC_PLAN.md`](docs/PQC_PLAN.md) · 릴리스 → [`docs/VERSION_1.0.23.0_PQ_GENESIS.md`](docs/VERSION_1.0.23.0_PQ_GENESIS.md)
 
 </div>
 
-> ⚠️ 노드 간 통신 키 교환은 v1.0.22.0부터 양자내성 하이브리드입니다. 거래·합의 서명은 아직 기존 방식(secp256k1·Ed25519)이며, 2차 릴리스의 제네시스 리셋 때 ML-DSA로 전환합니다.
+> ✅ v1.0.23.0부터 합의 서명(검증자)과 노드 간 키 교환이 양자내성입니다. 사용자 계정은 `ieum1`(ML-DSA-44)과 기존 0x(MetaMask)를 함께 쓰며, 0x는 지갑 전환 뒤 일몰합니다.
 
 ---
 

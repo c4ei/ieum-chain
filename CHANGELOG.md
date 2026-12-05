@@ -1,5 +1,16 @@
 # 변경 기록
 
+## 1.0.23.0 - 2026-12-05
+
+- **양자내성(PQ) 제네시스 전환(R2).** 상세: `docs/VERSION_1.0.23.0_PQ_GENESIS.md`.
+  - 검증자 4대를 ML-DSA-65로, 재단 주소를 ML-DSA-44 `ieum1qxz6nwxy…776y6`로 바꾼 새 메인넷 제네시스입니다.
+  - 이전 체인 높이 245의 잔액(18개 주소, 21,070,099.997 IEUM)과 nonce(9개 주소)를 이월해 리플레이를 막습니다.
+  - 제네시스에 `initial_nonces`, `upgrades`(높이 1부터 v9), `predecessor`를 추가했습니다. 비어 있으면 직렬화되지 않아 옛 제네시스 해시는 바뀌지 않습니다.
+  - PQ 제네시스면 옛 원장과 `config/validators.json`을 자동 보존하고 제네시스 검증자로 다시 만듭니다.
+  - 운영 스크립트: `scripts/pq-r2-prepare.sh`(재단 계정·스냅샷), `scripts/pq-build-genesis.py`, `scripts/pq-r2-apply.sh`(4대 동시 전환·자동 롤백).
+  - CI에 ML-DSA-65 검증자 4프로세스 BFT 시험을 추가했습니다(`IEUM_TEST_PQ=1`).
+- 0x·MetaMask 계정은 계속 쓸 수 있습니다(v10 일몰 미설정).
+
 ## 1.0.22.0 - 2026-12-05
 
 - 양자내성암호(PQC) 1차 릴리스입니다. 상세: `docs/VERSION_1.0.22.0_PQC.md`, 계획: `docs/PQC_PLAN.md`.

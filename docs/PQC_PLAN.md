@@ -1,10 +1,10 @@
 # IEUM Chain 양자내성암호(PQC) 전환 계획
 
 - 표준: NIST FIPS 204 (ML-DSA, 서명), FIPS 203 (ML-KEM, 키 교환)
-- 상태: **R1(v1.0.22.0) 구현 완료** — 0·1·3·4단계 코드와 2단계(P2P 키 교환) 적용. R2에서 제네시스 리셋·활성화
+- 상태: **R1(v1.0.22.0)·R2(v1.0.23.0) 구현 완료** — 검증자 ML-DSA-65, 재단 PQ, P2P 하이브리드 키 교환. 남은 것: 지갑 ML-DSA, v10 일몰, manifest PQ 서명
 - 릴리스 묶음
   - R1 v1.0.22.0: 서명 추상화, ML-DSA 계정·검증자 지원, PQ 주소, v9/v10 규칙(비활성), P2P X25519MLKEM768 → [`VERSION_1.0.22.0_PQC.md`](VERSION_1.0.22.0_PQC.md)
-  - R2: 제네시스 리셋(ML-DSA-65 검증자 4대), v9/v10 일정, 릴리스 manifest ML-DSA 서명, 지갑 ML-DSA
+  - R2 v1.0.23.0: PQ 제네시스(잔액·nonce 이월, 검증자 ML-DSA-65, 재단 ML-DSA-44, v9 높이 1) → [`VERSION_1.0.23.0_PQ_GENESIS.md`](VERSION_1.0.23.0_PQ_GENESIS.md)
 - 배경: 2026-12 미국 NSA·CISA·ONCD의 PQC 전환 가속 권고. 블록 300개 미만·실사용자 없음 → 제네시스 리셋으로 처음부터 PQC 기반 전환이 가능한 시점
 
 ## 1. 현재 암호 사용 위치
