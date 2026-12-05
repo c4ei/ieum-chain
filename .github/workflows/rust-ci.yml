@@ -63,5 +63,10 @@ jobs:
           set -euo pipefail
           bash tests/four_process_network.sh target/debug/ieum-chain
 
+      - name: Run real four-process BFT network with ML-DSA-65 validators (PQ genesis)
+        run: |
+          set -euo pipefail
+          IEUM_TEST_PQ=1 bash tests/four_process_network.sh target/debug/ieum-chain
+
       - name: Reproduce persistent Node 1 multi-block rejoin
         run: bash tests/four_process_node1_persistent_rejoin.sh target/debug/ieum-chain

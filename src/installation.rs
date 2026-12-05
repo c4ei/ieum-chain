@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const MARKER_NAME: &str = ".ieum-initialized";
-const MAINNET_GENESIS_MARKER_VERSION: &str = "v0.23.9-foundation-allocation";
+const MAINNET_GENESIS_MARKER_VERSION: &str = "v1.0.23-pq-genesis";
 
 /// 서명된 바이너리에 포함된 메인넷 Genesis를 실행 디렉터리의 설정 파일과 맞춥니다.
 /// 기존 파일은 최초 전환 시 한 번 보존하고, 임시 파일을 rename해 부분 쓰기를 막습니다.
@@ -16,7 +16,7 @@ pub fn synchronize_bundled_mainnet_genesis(path: &Path) -> Result<(), String> {
         || genesis.network_name != "ieum-mainnet"
         || genesis.genesis_time != ieum_chain::genesis::IEUM_MAINNET_GENESIS_TIME
     {
-        return Err("번들 메인넷 Genesis 신원이 v0.23.9 기준과 다릅니다.".into());
+        return Err("번들 메인넷 Genesis 신원이 PQ 제네시스 기준과 다릅니다.".into());
     }
     if fs::read_to_string(path).ok().as_deref() == Some(bundled) {
         return Ok(());
@@ -28,7 +28,7 @@ pub fn synchronize_bundled_mainnet_genesis(path: &Path) -> Result<(), String> {
             .map_err(|error| format!("Genesis 설정 폴더 생성 실패: {error}"))?;
     }
     if path.exists() {
-        let backup = path.with_file_name("genesis.pre-foundation-allocation-20260820.json");
+        let backup = path.with_file_name("genesis.pre-pq-genesis.json");
         if !backup.exists() {
             fs::copy(path, &backup).map_err(|error| {
                 format!("기존 Genesis 백업 실패({}): {error}", backup.display())
@@ -69,7 +69,7 @@ pub fn prepare_mainnet_ledger_transition(
         .read_dir()
         .map(|mut entries| entries.next().is_some())
         .unwrap_or(false);
-    let backup = data_dir.join(format!("{ledger_name}.pre-foundation-allocation-20260820"));
+    let backup = data_dir.join(format!("{ledger_name}.pre-pq-genesis"));
     let moved = if has_data {
         if backup.exists() {
             return Err(format!(
@@ -88,6 +88,49 @@ pub fn prepare_mainnet_ledger_transition(
     fs::write(&marker, format!("{genesis_commitment}\n"))
         .map_err(|error| format!("메인넷 Genesis marker 저장 실패: {error}"))?;
     Ok(moved)
+}
+
+/// PQ 제네시스로 바뀌면 옛 검증자 설정(Ed25519 ID)을 보존하고 제네시스 검증자로 다시 만듭니다.
+pub fn align_validators_config_with_genesis(
+    path: &Path,
+    genesis: &ieum_chain::genesis::GenesisConfig,
+) -> Result<Option<PathBuf>, String> {
+    let expected: Vec<String> = genesis.validators.iter().map(|v| v.id.clone()).collect();
+    if let Ok(text) = fs::read_to_string(path) {
+        let current: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let ids: Vec<String> = current["validators"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item["id"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if current["chain_id"].as_str() == Some(genesis.chain_id.to_string().as_str())
+            && ids == expected
+        {
+            return Ok(None);
+        }
+    } else if !path.exists() {
+        return Ok(None);
+    }
+    let backup = path.with_file_name("validators.pre-pq-genesis.json");
+    if backup.exists() {
+        return Err(format!(
+            "검증자 설정이 제네시스와 다르고 백업({})도 이미 있습니다. 수동으로 확인하세요.",
+            backup.display()
+        ));
+    }
+    fs::rename(path, &backup).map_err(|error| format!("검증자 설정 백업 실패: {error}"))?;
+    let config = serde_json::json!({
+        "chain_id": genesis.chain_id.to_string(),
+        "validators": genesis.validators,
+    });
+    let mut json = serde_json::to_string_pretty(&config).map_err(|error| error.to_string())?;
+    json.push('\n');
+    fs::write(path, json).map_err(|error| format!("검증자 설정 저장 실패: {error}"))?;
+    Ok(Some(backup))
 }
 
 /// 서버 최초 실행에 필요한 서버별 비밀키와 로컬 원장을 준비합니다.
@@ -572,9 +615,32 @@ mod tests {
             installed.genesis_time,
             ieum_chain::genesis::IEUM_MAINNET_GENESIS_TIME
         );
+        assert!(root.join("config/genesis.pre-pq-genesis.json").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pq_genesis_replaces_old_validator_config_once_and_keeps_backup() {
+        let root = temp_root("pq-validators-align");
+        let path = root.join("config/validators.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            &path,
+            "{\"chain_id\":\"21004\",\"validators\":[{\"id\":\"aa\",\"voting_power\":100}]}\n",
+        )
+        .unwrap();
+        let genesis: ieum_chain::genesis::GenesisConfig =
+            serde_json::from_str(include_str!("../config/genesis.json")).unwrap();
+        let backup = align_validators_config_with_genesis(&path, &genesis)
+            .unwrap()
+            .unwrap();
+        assert!(fs::read_to_string(backup).unwrap().contains("\"aa\""));
+        let config = fs::read_to_string(&path).unwrap();
+        assert_eq!(config.matches("ieum1").count(), 4);
         assert!(
-            root.join("config/genesis.pre-foundation-allocation-20260820.json")
-                .exists()
+            align_validators_config_with_genesis(&path, &genesis)
+                .unwrap()
+                .is_none()
         );
         fs::remove_dir_all(root).unwrap();
     }

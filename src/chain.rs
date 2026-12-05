@@ -22,6 +22,9 @@ pub struct Blockchain {
     /// 확정된 블록만 저장합니다. 합의 중인 후보 블록은 여기에 넣으면 안 됩니다.
     pub blocks: Vec<Block>,
     pub initial_balances: HashMap<Address, u128>,
+    /// 제네시스가 이월한 다음 nonce(이전 체인 리플레이 방지).
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub initial_nonces: HashMap<Address, u64>,
     balances: HashMap<Address, u128>,
     next_nonces: HashMap<Address, u64>,
     #[serde(default)]
@@ -50,6 +53,7 @@ impl Blockchain {
             blocks: vec![Block::genesis()],
             balances: initial_balances.clone(),
             initial_balances,
+            initial_nonces: HashMap::new(),
             next_nonces: HashMap::new(),
             executed_events: HashSet::new(),
             staking: StakingState::default(),
@@ -66,6 +70,12 @@ impl Blockchain {
             .map(|(address, balance)| (normalize_address(address), *balance))
             .collect();
         let mut chain = Self::with_chain_id(genesis.chain_id, balances);
+        chain.initial_nonces = genesis
+            .initial_nonces
+            .iter()
+            .map(|(address, nonce)| (normalize_address(address), *nonce))
+            .collect();
+        chain.next_nonces = chain.initial_nonces.clone();
         chain.blocks = vec![Block::genesis_at(genesis.genesis_time)];
         chain.genesis_commitment = genesis.genesis_hash()?;
         Ok(chain)
@@ -116,6 +126,7 @@ impl Blockchain {
             genesis_commitment,
             blocks: vec![anchor],
             initial_balances: balances.clone(),
+            initial_nonces: next_nonces.clone(),
             balances,
             next_nonces,
             executed_events,
@@ -383,7 +394,7 @@ impl Blockchain {
     /// 저장 파일을 읽은 뒤 제네시스부터 모든 잔액과 nonce를 다시 계산합니다.
     pub fn verify_and_rebuild(&mut self) -> Result<(), String> {
         let mut balances = self.initial_balances.clone();
-        let mut nonces = HashMap::new();
+        let mut nonces = self.initial_nonces.clone();
         let mut executed_events = HashSet::new();
         let mut staking = StakingState::default();
         let mut evm = EvmState::default();

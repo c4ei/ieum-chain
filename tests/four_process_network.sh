@@ -36,6 +36,8 @@ start_node() {
   local args=(
     server
     --git_action_test
+    # IEUM_TEST_PQ=1이면 ML-DSA-65 검증자 PQ 제네시스로 같은 시험을 돌린다.
+    ${IEUM_TEST_PQ:+--git_action_test_pq}
     --validator-index "$index"
     --port "$p2p_port"
     --rpc-port "$rpc_port"
@@ -146,6 +148,18 @@ start_node 4 "$peer_1" "$peer_2" "$peer_3"
 for index in 1 2 3 4; do
   wait_for_rpc "$index"
 done
+
+if [[ -n "${IEUM_TEST_PQ:-}" ]]; then
+  # PQ 시험망이면 4노드 모두 ML-DSA-65(ieum1) 검증자 집합이어야 한다.
+  for index in 1 2 3 4; do
+    rpc "$((9200 + index))" ieum_stakingStatus '[]' | python3 -c '
+import json, sys
+ids = [v["id"] for v in json.load(sys.stdin)["result"]["validators"]]
+assert len(ids) == 4 and all(i.startswith("ieum1") for i in ids), ids
+'
+  done
+  echo "PQ 검증자 집합 확인: ML-DSA-65 ieum1 x4"
+fi
 
 for index in 1 2 3 4; do
   port="$((9200 + index))"

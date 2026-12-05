@@ -7,9 +7,13 @@ use std::collections::HashSet;
 pub const IEUM_BASE_UNIT: u128 = 1_000_000_000_000_000_000;
 pub const IEUM_MAX_SUPPLY: u128 = 210_000_000 * IEUM_BASE_UNIT;
 pub const IEUM_FOUNDATION_ALLOCATION: u128 = 21_000_000 * IEUM_BASE_UNIT;
-pub const IEUM_FOUNDATION_ADDRESS: &str = "0x356456ff1216b57a6f8891b195b42d296789b67d";
-/// v0.23.9 재단 배분 Genesis: 2026-08-21 00:00:00 KST.
-pub const IEUM_MAINNET_GENESIS_TIME: u64 = 1_787_238_000;
+/// 양자내성(PQ) 제네시스의 재단 주소(ML-DSA-44). R2 제네시스 리셋 때 정한다.
+pub const IEUM_FOUNDATION_ADDRESS: &str =
+    "ieum1qxz6nwxygaagc5s0pgn9xzrvmjkmsfcg2dj82n3erlhktw28j3zswm776y6";
+/// v0.23.9~1.0.22 제네시스의 재단 주소(secp256k1). 잔액 이월 때만 쓴다.
+pub const LEGACY_FOUNDATION_ADDRESS: &str = "0x356456ff1216b57a6f8891b195b42d296789b67d";
+/// 양자내성(PQ) 메인넷 Genesis 시각(v1.0.23.0, 높이 245에서 잔액·nonce 이월).
+pub const IEUM_MAINNET_GENESIS_TIME: u64 = 1_796_479_200;
 
 /// 모든 노드가 동일하게 보관해야 하는 체인 시작 설정입니다.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -29,6 +33,23 @@ pub struct GenesisConfig {
     /// 모든 활성 블록 파일을 합한 최대 크기입니다. 과거 이름도 읽을 수 있습니다.
     #[serde(alias = "max_segment_bytes")]
     pub max_active_block_bytes: u64,
+    /// 이전 체인에서 이월한 다음 nonce. 옛 서명 거래 재전송(리플레이)을 막는다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub initial_nonces: Vec<(Address, u64)>,
+    /// 제네시스에 고정한 프로토콜 업그레이드 일정. 있으면 config/upgrades.json보다 우선한다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upgrades: Vec<crate::upgrade::ProtocolUpgrade>,
+    /// 잔액을 이월해 온 이전 체인의 마지막 확정 지점(감사용).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub predecessor: Option<GenesisPredecessor>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GenesisPredecessor {
+    pub genesis_hash: String,
+    pub height: u64,
+    pub block_hash: String,
+    pub state_root: String,
 }
 
 impl GenesisConfig {
@@ -57,6 +78,9 @@ impl GenesisConfig {
         if self.max_supply != IEUM_MAX_SUPPLY {
             return Err("IEUM mainnet 최대 발행량은 210,000,000 IEUM이어야 합니다.".into());
         }
+        if self.is_post_quantum() {
+            return self.validate_post_quantum_safety();
+        }
         let foundation = self
             .initial_balances
             .iter()
@@ -65,6 +89,43 @@ impl GenesisConfig {
             .unwrap_or(0);
         if foundation != IEUM_FOUNDATION_ALLOCATION {
             return Err("재단 최초 배분량은 21,000,000 IEUM이어야 합니다.".into());
+        }
+        Ok(())
+    }
+
+    /// 모든 검증자가 ML-DSA(ieum1) 키인 양자내성 제네시스인지.
+    pub fn is_post_quantum(&self) -> bool {
+        !self.validators.is_empty()
+            && self
+                .validators
+                .iter()
+                .all(|validator| crate::pq::is_pq_address(&validator.id))
+    }
+
+    fn validate_post_quantum_safety(&self) -> Result<(), String> {
+        let foundation = self
+            .initial_balances
+            .iter()
+            .find(|(address, _)| address == IEUM_FOUNDATION_ADDRESS)
+            .map(|(_, balance)| *balance)
+            .unwrap_or(0);
+        if !crate::pq::is_pq_address(IEUM_FOUNDATION_ADDRESS) || foundation == 0 {
+            return Err("PQ 제네시스에는 ieum1 재단 주소 잔액이 있어야 합니다.".into());
+        }
+        if self.initial_balances.iter().any(|(address, balance)| {
+            *balance > 0 && address.eq_ignore_ascii_case(LEGACY_FOUNDATION_ADDRESS)
+        }) {
+            return Err("이전 재단(secp256k1) 주소 잔액은 PQ 재단 주소로 옮겨야 합니다.".into());
+        }
+        if self.predecessor.is_none() {
+            return Err("PQ 제네시스에는 이전 체인 정보(predecessor)가 필요합니다.".into());
+        }
+        let pq_active = self.upgrades.iter().any(|upgrade| {
+            upgrade.activation_height <= 1
+                && upgrade.protocol_version >= crate::pq::PQ_PROTOCOL_VERSION
+        });
+        if !pq_active {
+            return Err("PQ 제네시스는 높이 1부터 프로토콜 v9 이상이어야 합니다.".into());
         }
         Ok(())
     }
@@ -111,6 +172,18 @@ impl GenesisConfig {
                 );
             }
         }
+        let mut nonce_addresses = HashSet::new();
+        for (address, _) in &self.initial_nonces {
+            if !crate::pq::is_ledger_address(address) || !nonce_addresses.insert(address) {
+                return Err("initial_nonces 주소는 고유한 원장 주소여야 합니다.".into());
+            }
+        }
+        let mut heights = HashSet::new();
+        for upgrade in &self.upgrades {
+            if !heights.insert(upgrade.activation_height) {
+                return Err("같은 높이에 두 프로토콜 업그레이드를 둘 수 없습니다.".into());
+            }
+        }
         if self.max_block_bytes == 0 || self.max_block_bytes > 4 * 1024 * 1024 {
             return Err("모바일 호환을 위해 블록은 1바이트~4MiB여야 합니다.".into());
         }
@@ -134,22 +207,41 @@ mod tests {
     use crate::account::AccountWallet;
 
     #[test]
-    fn bundled_genesis_is_mainnet_safe_and_excludes_public_development_balances() {
+    fn bundled_genesis_is_post_quantum_mainnet_with_carried_ledger() {
         let genesis: GenesisConfig =
             serde_json::from_str(include_str!("../config/genesis.json")).unwrap();
         genesis.validate().unwrap();
         assert_eq!(genesis.chain_id, 21_004);
-        let total: u128 = genesis
-            .initial_balances
-            .iter()
-            .map(|(_, value)| *value)
-            .sum();
-        assert_eq!(total, 21_070_100u128 * IEUM_BASE_UNIT);
-        assert_eq!(genesis.max_supply, IEUM_MAX_SUPPLY);
-        assert!(genesis.initial_balances.iter().any(|(address, balance)| {
-            address.eq_ignore_ascii_case(IEUM_FOUNDATION_ADDRESS)
-                && *balance == IEUM_FOUNDATION_ALLOCATION
-        }));
+        assert_eq!(genesis.network_name, "ieum-mainnet");
+        assert_eq!(genesis.genesis_time, IEUM_MAINNET_GENESIS_TIME);
+        assert!(genesis.is_post_quantum());
+        for validator in &genesis.validators {
+            assert_eq!(
+                crate::pq::pq_address_scheme(&validator.id).unwrap(),
+                crate::pq::SigScheme::MlDsa65
+            );
+        }
+        assert_eq!(
+            crate::pq::pq_address_scheme(IEUM_FOUNDATION_ADDRESS).unwrap(),
+            crate::pq::SigScheme::MlDsa44
+        );
+        let total: u128 = genesis.initial_balances.iter().map(|(_, v)| *v).sum();
+        // 높이 245 확정 원장의 총잔액(Bal_All)과 같아야 한다.
+        assert_eq!(total, 21_070_099_997_000_000_000_000_000);
+        assert!(
+            !genesis
+                .initial_balances
+                .iter()
+                .any(|(address, _)| { address.eq_ignore_ascii_case(LEGACY_FOUNDATION_ADDRESS) })
+        );
+        assert!(!genesis.initial_nonces.is_empty());
+        let predecessor = genesis.predecessor.as_ref().unwrap();
+        assert_eq!(predecessor.height, 245);
+        assert_eq!(
+            predecessor.genesis_hash,
+            "82cfc3615112766f3eb151a8677890c1b74ce6bce8463a1a3590991c383650f6"
+        );
+        genesis.validate_production_safety().unwrap();
         for (key_byte, address) in (42u8..=45).zip([
             "0xB0E5863D0DDf7e105e409Fee0eCC0123a362e14B",
             "0x3252b7b65e50B54508974dB8d634134B0bd6be90",
@@ -165,13 +257,6 @@ mod tests {
                     .any(|(candidate, _)| candidate.eq_ignore_ascii_case(address))
             );
         }
-        assert_eq!(genesis.network_name, "ieum-mainnet");
-        genesis.validate_production_safety().unwrap();
-        assert_eq!(genesis.genesis_time, IEUM_MAINNET_GENESIS_TIME);
-        assert_eq!(
-            genesis.genesis_hash().unwrap(),
-            "82cfc3615112766f3eb151a8677890c1b74ce6bce8463a1a3590991c383650f6"
-        );
     }
 
     #[test]
@@ -211,15 +296,101 @@ mod tests {
     }
 
     #[test]
-    fn mainnet_requires_the_exact_foundation_allocation() {
+    fn pq_mainnet_requires_foundation_balance_and_no_legacy_foundation() {
         let mut genesis: GenesisConfig =
             serde_json::from_str(include_str!("../config/genesis.json")).unwrap();
-        let (_, balance) = genesis
+        genesis
             .initial_balances
-            .iter_mut()
-            .find(|(address, _)| address.eq_ignore_ascii_case(IEUM_FOUNDATION_ADDRESS))
-            .unwrap();
-        *balance -= IEUM_BASE_UNIT;
+            .retain(|(address, _)| address != IEUM_FOUNDATION_ADDRESS);
         assert!(genesis.validate_production_safety().is_err());
+        let mut genesis: GenesisConfig =
+            serde_json::from_str(include_str!("../config/genesis.json")).unwrap();
+        genesis
+            .initial_balances
+            .push((LEGACY_FOUNDATION_ADDRESS.into(), 1));
+        assert!(genesis.validate_production_safety().is_err());
+    }
+
+    fn pq_test_genesis() -> GenesisConfig {
+        let validators = (1..=4u8)
+            .map(|seed| {
+                Validator::new(
+                    crate::Wallet::from_pq_seed(crate::pq::SigScheme::MlDsa65, [seed; 32])
+                        .unwrap()
+                        .address(),
+                    100,
+                )
+            })
+            .collect();
+        GenesisConfig {
+            chain_id: 21_004,
+            network_name: "ieum-pq-test".into(),
+            genesis_time: 1,
+            max_supply: IEUM_MAX_SUPPLY,
+            initial_balances: vec![("0x00000000000000000000000000000000000000aa".into(), 5)],
+            locked_addresses: vec![],
+            validators,
+            max_block_bytes: 1_048_576,
+            max_active_block_bytes: 99_000_000,
+            initial_nonces: vec![("0x00000000000000000000000000000000000000aa".into(), 7)],
+            upgrades: vec![crate::upgrade::ProtocolUpgrade {
+                name: "pq-genesis-v9".into(),
+                activation_height: 1,
+                protocol_version: crate::pq::PQ_PROTOCOL_VERSION,
+            }],
+            predecessor: Some(GenesisPredecessor {
+                genesis_hash: "00".repeat(32),
+                height: 245,
+                block_hash: "11".repeat(32),
+                state_root: "22".repeat(32),
+            }),
+        }
+    }
+
+    #[test]
+    fn pq_genesis_carries_nonces_into_ledger_and_rebuild() {
+        let genesis = pq_test_genesis();
+        assert!(genesis.is_post_quantum());
+        let mut chain = crate::Blockchain::from_genesis(&genesis).unwrap();
+        let address = "0x00000000000000000000000000000000000000aa";
+        assert_eq!(chain.next_nonce(address), 7);
+        chain.verify_and_rebuild().unwrap();
+        assert_eq!(chain.next_nonce(address), 7);
+        assert_eq!(chain.balance_of(address), 5);
+    }
+
+    #[test]
+    fn new_genesis_fields_do_not_change_legacy_genesis_hash() {
+        let mut genesis = pq_test_genesis();
+        genesis.initial_nonces.clear();
+        genesis.upgrades.clear();
+        genesis.predecessor = None;
+        let json = serde_json::to_string(&genesis).unwrap();
+        assert!(!json.contains("initial_nonces"));
+        assert!(!json.contains("upgrades"));
+        assert!(!json.contains("predecessor"));
+    }
+
+    #[test]
+    fn pq_genesis_rejects_duplicate_nonce_addresses_and_upgrade_heights() {
+        let mut genesis = pq_test_genesis();
+        genesis
+            .initial_nonces
+            .push(genesis.initial_nonces[0].clone());
+        assert!(genesis.validate().is_err());
+        let mut genesis = pq_test_genesis();
+        genesis.upgrades.push(genesis.upgrades[0].clone());
+        assert!(genesis.validate().is_err());
+    }
+
+    #[test]
+    fn pq_safety_requires_predecessor_and_v9_from_height_one() {
+        let mut genesis = pq_test_genesis();
+        genesis.network_name = "ieum-mainnet".into();
+        genesis.predecessor = None;
+        assert!(genesis.validate_post_quantum_safety().is_err());
+        let mut genesis = pq_test_genesis();
+        genesis.upgrades[0].activation_height = 2;
+        assert!(genesis.validate_post_quantum_safety().is_err());
     }
 }

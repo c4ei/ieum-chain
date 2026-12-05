@@ -42,6 +42,13 @@ impl UpgradeSchedule {
         Ok((Self::mainnet(), "built-in"))
     }
 
+    /// 제네시스에 고정된 일정(높이 순 정렬).
+    pub fn from_genesis(upgrades: &[ProtocolUpgrade]) -> Self {
+        let mut upgrades = upgrades.to_vec();
+        upgrades.sort_by_key(|upgrade| upgrade.activation_height);
+        Self { upgrades }
+    }
+
     pub fn mainnet() -> Self {
         Self::parse(MAINNET_UPGRADES.as_bytes())
             .expect("내장 메인넷 업그레이드 일정은 항상 올바릅니다.")
