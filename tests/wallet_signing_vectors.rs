@@ -38,6 +38,9 @@ fn wallet_legacy_transfer_to_pq_address_verifies_in_core() {
     let tx = transaction(&vectors["legacy"]);
     assert_eq!(tx.to, vectors["address"].as_str().unwrap());
     verify_transaction(&tx).unwrap();
-    assert_eq!(format!("0x{}", tx.id()), vectors["legacyId"].as_str().unwrap());
+    assert_eq!(
+        format!("0x{}", tx.id()),
+        vectors["legacyId"].as_str().unwrap()
+    );
     check_transaction_protocol(&tx, 9).unwrap();
 }
