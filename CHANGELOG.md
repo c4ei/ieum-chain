@@ -1,5 +1,14 @@
 # 변경 기록
 
+## 1.0.25.0 - 2026-12-06
+
+- **업데이트 manifest ML-DSA-65 이중 서명.** 상세: `docs/VERSION_1.0.25.0_RELEASE_PQ_SIGNATURE.md`.
+  - manifest에 선택 필드 `pq_signature`(hex(공개키 ‖ 서명), 도메인 `IEUM-RELEASE-MANIFEST-V1`, context `ieum-v1`)를 추가했습니다.
+  - `config/update.json`의 `release_pq_address`(또는 `--release-public-key "Ed25519hex,ieum1…"`)가 있으면 Ed25519와 ML-DSA가 모두 맞아야 설치합니다. 없으면 기존과 같습니다.
+  - 새 명령 `release-key generate-pq | sign-pq | verify`. 릴리스 CI는 secret `IEUM_RELEASE_PQ_KEY`가 있으면 서명하고, 주소가 고정됐는데 secret이 없으면 중단합니다.
+  - Core가 ieum-wallet 1.0.4.0 서명을 그대로 검증하는 교차 테스트(`tests/wallet_signing_vectors.rs`)가 함께 들어갑니다.
+  - 합의·거래 규칙 변경 없음.
+
 ## 1.0.24.0 - 2026-12-06
 
 - 1.0.23.0 PQ 제네시스를 높이 **246** 스냅샷으로 다시 만들었습니다. 1.0.23.0은 스냅샷(245) 뒤 0시 정산 블록이 생겨 쓰지 않습니다.

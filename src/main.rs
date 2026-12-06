@@ -97,9 +97,15 @@ enum Command {
         /// 서명된 업데이트 manifest URL
         #[arg(long)]
         manifest_url: String,
-        /// manifest를 검증할 IEUM 릴리스 Ed25519 공개키(32바이트 hex)
+        /// manifest를 검증할 IEUM 릴리스 Ed25519 공개키(32바이트 hex).
+        /// `공개키hex,ieum1…`로 주면 ML-DSA 이중 서명도 함께 요구합니다.
         #[arg(long)]
         release_public_key: String,
+    },
+    /// 릴리스 manifest 양자내성(ML-DSA-65) 서명 키 관리(운영자·CI 전용)
+    ReleaseKey {
+        #[command(subcommand)]
+        command: ReleaseKeyCommand,
     },
     /// 운영 검증자 Ed25519 키와 공개키 설정을 관리합니다.
     ValidatorKey {
@@ -179,6 +185,29 @@ enum NetworkCommandConfig {
     },
     /// 사용자 설정을 지우고 내장된 자동 기본값으로 되돌립니다.
     Reset,
+}
+
+#[derive(Debug, Subcommand)]
+enum ReleaseKeyCommand {
+    /// 새 ML-DSA-65 릴리스 키 파일(0600, 기존 파일 덮어쓰지 않음)을 만들고 ieum1 주소를 출력합니다.
+    GeneratePq {
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// 서명 전 compact manifest JSON에 ML-DSA 서명하고 hex(공개키 ‖ 서명)를 출력합니다.
+    SignPq {
+        #[arg(long)]
+        key_file: PathBuf,
+        #[arg(long)]
+        unsigned_manifest: PathBuf,
+    },
+    /// 서명된 manifest 파일을 `Ed25519hex[,ieum1…]` 키로 오프라인 검증합니다.
+    Verify {
+        #[arg(long)]
+        manifest: PathBuf,
+        #[arg(long)]
+        release_keys: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -635,6 +664,7 @@ async fn main() -> Result<(), String> {
     }
     let (mode, mut args, bootstrap_peers, is_client) = match cli.command {
         Some(Command::ValidatorKey { command }) => return run_validator_key_command(command),
+        Some(Command::ReleaseKey { command }) => return run_release_key_command(command),
         Some(Command::Reward { command }) => return run_reward_command(command),
         Some(Command::Account { command }) => return run_account_command(command),
         Some(Command::Node { command }) => return run_node_command(command),
@@ -1157,7 +1187,7 @@ async fn main() -> Result<(), String> {
             _ = update_tick.tick(), if auto_update.is_some() => {
                 let (_, config) = auto_update.as_ref().expect("guarded by is_some");
                 log_info!("[자동 업데이트 확인] 서명된 최신 manifest를 확인합니다.");
-                let (url, key) = (config.manifest_url.clone(), config.release_public_key.clone());
+                let (url, key) = (config.manifest_url.clone(), config.release_keys());
                 let result = tokio::select! {
                     r = tokio::task::spawn_blocking(move || ieum_chain::updater::install_if_newer(&url, &key)) =>
                         r.unwrap_or_else(|e| Err(e.to_string())),
@@ -1874,7 +1904,7 @@ async fn main() -> Result<(), String> {
                             "[P2P 업데이트 알림] PeerId: {source}, 버전: {version}. \
                              로컬 릴리스 공개키로 재검증합니다."
                         );
-                        let (url, key) = (config.manifest_url.clone(), config.release_public_key.clone());
+                        let (url, key) = (config.manifest_url.clone(), config.release_keys());
                         let result = tokio::select! {
                             r = tokio::task::spawn_blocking(move || ieum_chain::updater::install_if_newer(&url, &key)) =>
                                 r.unwrap_or_else(|e| Err(e.to_string())),
@@ -2259,6 +2289,55 @@ fn run_recovery_command(command: RecoveryCommand) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn run_release_key_command(command: ReleaseKeyCommand) -> Result<(), String> {
+    match command {
+        ReleaseKeyCommand::GeneratePq { out } => {
+            let address = ieum_chain::validator_key::generate_pq_key_file(&out)?;
+            println!("{address}");
+            eprintln!(
+                "릴리스 ML-DSA 키를 {}에 만들었습니다. 이 파일은 GitHub secret IEUM_RELEASE_PQ_KEY에만 넣고 저장소·로그에 남기지 마세요.",
+                out.display()
+            );
+            Ok(())
+        }
+        ReleaseKeyCommand::SignPq {
+            key_file,
+            unsigned_manifest,
+        } => {
+            let text = fs::read_to_string(&key_file)
+                .map_err(|error| format!("릴리스 키 파일 읽기 실패: {error}"))?;
+            let key = ieum_chain::pq::parse_key_line(&text)
+                .ok_or("릴리스 키 파일은 ml-dsa-65:<seed> 형식이어야 합니다.")??;
+            let unsigned = fs::read(&unsigned_manifest)
+                .map_err(|error| format!("manifest 읽기 실패: {error}"))?;
+            println!(
+                "{}",
+                ieum_chain::updater::pq_sign_unsigned_manifest(&unsigned, &key)?
+            );
+            Ok(())
+        }
+        ReleaseKeyCommand::Verify {
+            manifest,
+            release_keys,
+        } => {
+            let text = fs::read_to_string(&manifest)
+                .map_err(|error| format!("manifest 읽기 실패: {error}"))?;
+            let manifest: ieum_chain::updater::UpdateManifest = serde_json::from_str(&text)
+                .map_err(|error| format!("manifest 형식 오류: {error}"))?;
+            manifest.verify(&release_keys)?;
+            println!(
+                "manifest 서명 확인: Ed25519{}",
+                if release_keys.contains(',') {
+                    " + ML-DSA"
+                } else {
+                    ""
+                }
+            );
+            Ok(())
+        }
+    }
 }
 
 fn run_validator_key_command(command: ValidatorKeyCommand) -> Result<(), String> {

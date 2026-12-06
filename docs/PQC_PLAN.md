@@ -1,7 +1,7 @@
 # IEUM Chain 양자내성암호(PQC) 전환 계획
 
 - 표준: NIST FIPS 204 (ML-DSA, 서명), FIPS 203 (ML-KEM, 키 교환)
-- 상태: **R1(v1.0.22.0)·R2(v1.0.23.0) 구현 완료** — 검증자 ML-DSA-65, 재단 PQ, P2P 하이브리드 키 교환. 남은 것: 지갑 ML-DSA, v10 일몰, manifest PQ 서명
+- 상태: **R1(v1.0.22.0)·R2(v1.0.23.0)·지갑 ieum1(wallet 1.0.4.0)·manifest PQ 서명(v1.0.25.0) 완료** — 검증자 ML-DSA-65, 재단 PQ, P2P 하이브리드 키 교환. 남은 것: v10(0x 서명) 일몰 높이 결정, relay(Noise) 경로 키 교환, 바이트당 수수료
 - 릴리스 묶음
   - R1 v1.0.22.0: 서명 추상화, ML-DSA 계정·검증자 지원, PQ 주소, v9/v10 규칙(비활성), P2P X25519MLKEM768 → [`VERSION_1.0.22.0_PQC.md`](VERSION_1.0.22.0_PQC.md)
   - R2 v1.0.23.0: PQ 제네시스(잔액·nonce 이월, 검증자 ML-DSA-65, 재단 ML-DSA-44, v9 높이 1) → [`VERSION_1.0.23.0_PQ_GENESIS.md`](VERSION_1.0.23.0_PQ_GENESIS.md)

@@ -23,7 +23,13 @@ pub struct UpdateManifest {
     pub notes: String,
     pub artifacts: BTreeMap<String, UpdateArtifact>,
     pub signature: String,
+    /// 양자내성 이중 서명: hex(ML-DSA-65 공개키 ‖ 서명). 검증 키에 ieum1 주소가 있을 때만 필수입니다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_signature: Option<String>,
 }
+
+/// ML-DSA manifest 서명은 거래 서명과 섞이지 않도록 이 접두사를 붙인 바이트에 합니다.
+pub const RELEASE_PQ_SIGNING_DOMAIN: &[u8] = b"IEUM-RELEASE-MANIFEST-V1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UpdateResult {
@@ -37,6 +43,9 @@ pub struct AutoUpdateConfig {
     pub enabled: bool,
     pub manifest_url: String,
     pub release_public_key: String,
+    /// 릴리스 ML-DSA 서명 주소(ieum1). 있으면 manifest의 `pq_signature`도 반드시 검증합니다.
+    #[serde(default)]
+    pub release_pq_address: Option<String>,
     #[serde(default = "default_check_interval_secs")]
     pub check_interval_secs: u64,
 }
@@ -66,7 +75,20 @@ impl AutoUpdateConfig {
             return Err("자동 업데이트 manifest 주소는 HTTPS여야 합니다.".into());
         }
         decode_fixed::<32>(&config.release_public_key, "릴리스 공개키")?;
+        if let Some(address) = &config.release_pq_address
+            && !crate::pq::is_pq_address(address)
+        {
+            return Err("release_pq_address는 ieum1 ML-DSA 주소여야 합니다.".into());
+        }
         Ok(Some(config))
+    }
+
+    /// `UpdateManifest::verify`에 넘길 검증 키: `Ed25519hex` 또는 `Ed25519hex,ieum1…`.
+    pub fn release_keys(&self) -> String {
+        match &self.release_pq_address {
+            Some(address) => format!("{},{}", self.release_public_key, address),
+            None => self.release_public_key.clone(),
+        }
     }
 
     /// 각 인스턴스는 항상 자기 실행 파일을 교체합니다. 설정은 인스턴스 로컬 파일을
@@ -106,13 +128,40 @@ struct UnsignedManifest<'a> {
 }
 
 impl UpdateManifest {
-    pub fn verify(&self, release_public_key: &str) -> Result<(), String> {
-        let public_bytes: [u8; 32] = decode_fixed(release_public_key, "릴리스 공개키")?;
+    /// `release_keys`는 `Ed25519hex` 또는 `Ed25519hex,ieum1…`입니다.
+    /// ieum1 주소가 있으면 Ed25519와 ML-DSA 서명이 모두 맞아야 통과합니다.
+    pub fn verify(&self, release_keys: &str) -> Result<(), String> {
+        let mut keys = release_keys.split(',').map(str::trim);
+        let ed25519_key = keys.next().unwrap_or_default();
+        let pq_address = keys.next().filter(|value| !value.is_empty());
+        if keys.next().is_some() {
+            return Err("릴리스 검증 키는 'Ed25519 공개키[,ieum1 주소]' 형식이어야 합니다.".into());
+        }
+        let public_bytes: [u8; 32] = decode_fixed(ed25519_key, "릴리스 공개키")?;
         let signature_bytes: [u8; 64] = decode_fixed(&self.signature, "manifest 서명")?;
         let key = VerifyingKey::from_bytes(&public_bytes)
             .map_err(|_| "릴리스 공개키가 올바른 Ed25519 키가 아닙니다.")?;
         let signature = Signature::from_bytes(&signature_bytes);
-        let payload = serde_json::to_vec(&UnsignedManifest {
+        let payload = self.unsigned_payload()?;
+        key.verify(&payload, &signature)
+            .map_err(|_| "업데이트 manifest 서명이 일치하지 않습니다.".to_string())?;
+        if let Some(address) = pq_address {
+            if !crate::pq::is_pq_address(address) {
+                return Err("릴리스 ML-DSA 주소가 ieum1 형식이 아닙니다.".into());
+            }
+            let pq_signature = self
+                .pq_signature
+                .as_deref()
+                .ok_or("업데이트 manifest에 양자내성(ML-DSA) 서명이 없습니다.")?;
+            crate::pq::verify_pq(address, &pq_signing_message(&payload), pq_signature)
+                .map_err(|error| format!("업데이트 manifest ML-DSA 서명 검증 실패: {error}"))?;
+        }
+        Ok(())
+    }
+
+    /// Ed25519가 서명하는 정규 바이트(서명 필드를 뺀 compact JSON)입니다.
+    pub fn unsigned_payload(&self) -> Result<Vec<u8>, String> {
+        serde_json::to_vec(&UnsignedManifest {
             version: &self.version,
             protocol_version: self.protocol_version,
             mandatory: self.mandatory,
@@ -120,10 +169,50 @@ impl UpdateManifest {
             notes: &self.notes,
             artifacts: &self.artifacts,
         })
-        .map_err(|error| error.to_string())?;
-        key.verify(&payload, &signature)
-            .map_err(|_| "업데이트 manifest 서명이 일치하지 않습니다.".into())
+        .map_err(|error| error.to_string())
     }
+}
+
+fn pq_signing_message(payload: &[u8]) -> Vec<u8> {
+    let mut message = RELEASE_PQ_SIGNING_DOMAIN.to_vec();
+    message.extend_from_slice(payload);
+    message
+}
+
+/// CI가 만든 서명 전 manifest 파일에 ML-DSA 서명합니다.
+/// 파일 바이트가 Core의 정규 직렬화와 정확히 같아야 하므로 Ed25519와 같은 바이트에 서명하게 됩니다.
+pub fn pq_sign_unsigned_manifest(
+    unsigned: &[u8],
+    key: &crate::pq::PqKey,
+) -> Result<String, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Owned {
+        version: String,
+        protocol_version: u32,
+        mandatory: bool,
+        published_at: u64,
+        #[serde(default)]
+        notes: String,
+        artifacts: BTreeMap<String, UpdateArtifact>,
+    }
+    let owned: Owned =
+        serde_json::from_slice(unsigned).map_err(|error| format!("manifest 형식 오류: {error}"))?;
+    let manifest = UpdateManifest {
+        version: owned.version,
+        protocol_version: owned.protocol_version,
+        mandatory: owned.mandatory,
+        published_at: owned.published_at,
+        notes: owned.notes,
+        artifacts: owned.artifacts,
+        signature: String::new(),
+        pq_signature: None,
+    };
+    let payload = manifest.unsigned_payload()?;
+    if payload != unsigned {
+        return Err("서명 전 manifest가 정규 compact JSON과 다릅니다.".into());
+    }
+    Ok(key.sign_hex(&pq_signing_message(&payload)))
 }
 
 pub fn check_and_prompt(
@@ -341,8 +430,83 @@ fn download_https(url: &str) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AutoUpdateConfig, is_newer, validate_executable_bytes};
+    use super::{
+        AutoUpdateConfig, UpdateArtifact, UpdateManifest, is_newer, pq_sign_unsigned_manifest,
+        validate_executable_bytes,
+    };
+    use crate::pq::{PqKey, SigScheme};
+    use ed25519_dalek::{Signer, SigningKey};
+    use std::collections::BTreeMap;
     use std::fs;
+
+    fn signed_manifest(pq: Option<&PqKey>) -> (UpdateManifest, String) {
+        let ed25519 = SigningKey::from_bytes(&[9u8; 32]);
+        let mut artifacts = BTreeMap::new();
+        artifacts.insert(
+            "linux-x86_64".to_string(),
+            UpdateArtifact {
+                url: "https://example.invalid/ieum-chain".into(),
+                sha256: "00".repeat(32),
+            },
+        );
+        let mut manifest = UpdateManifest {
+            version: "1.0.25-0".into(),
+            protocol_version: 10,
+            mandatory: false,
+            published_at: 1,
+            notes: "테스트".into(),
+            artifacts,
+            signature: String::new(),
+            pq_signature: None,
+        };
+        let payload = manifest.unsigned_payload().unwrap();
+        manifest.signature = hex::encode(ed25519.sign(&payload).to_bytes());
+        manifest.pq_signature = pq.map(|key| pq_sign_unsigned_manifest(&payload, key).unwrap());
+        (manifest, hex::encode(ed25519.verifying_key().to_bytes()))
+    }
+
+    #[test]
+    fn manifest_requires_pq_signature_only_when_pq_address_is_pinned() {
+        let pq = PqKey::from_seed(SigScheme::MlDsa65, [5u8; 32]).unwrap();
+        let (dual, ed25519) = signed_manifest(Some(&pq));
+        let both = format!("{ed25519},{}", pq.address());
+        dual.verify(&ed25519).unwrap();
+        dual.verify(&both).unwrap();
+
+        let (legacy, _) = signed_manifest(None);
+        legacy.verify(&ed25519).unwrap();
+        assert!(legacy.verify(&both).unwrap_err().contains("양자내성"));
+
+        let other = PqKey::from_seed(SigScheme::MlDsa65, [6u8; 32]).unwrap();
+        assert!(
+            dual.verify(&format!("{ed25519},{}", other.address()))
+                .is_err()
+        );
+
+        let mut tampered = dual.clone();
+        tampered.notes.push('!');
+        assert!(tampered.verify(&ed25519).is_err());
+        assert!(
+            dual.verify(&format!("{ed25519},{},extra", pq.address()))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn pq_signing_rejects_non_canonical_unsigned_manifest() {
+        let pq = PqKey::from_seed(SigScheme::MlDsa65, [5u8; 32]).unwrap();
+        let (manifest, _) = signed_manifest(None);
+        let pretty = serde_json::to_vec_pretty(
+            &serde_json::from_slice::<serde_json::Value>(&manifest.unsigned_payload().unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(pq_sign_unsigned_manifest(&pretty, &pq).is_err());
+        let json = serde_json::to_string(&manifest).unwrap();
+        assert!(json.contains("\"signature\""));
+        let parsed: UpdateManifest = serde_json::from_str(&json).unwrap();
+        assert!(parsed.pq_signature.is_none());
+    }
 
     #[test]
     fn semantic_numeric_version_comparison() {

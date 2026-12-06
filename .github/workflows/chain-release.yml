@@ -194,6 +194,7 @@ jobs:
         shell: bash
         env:
           RELEASE_PRIVATE_KEY: ${{ secrets.IEUM_RELEASE_PRIVATE_KEY }}
+          RELEASE_PQ_KEY: ${{ secrets.IEUM_RELEASE_PQ_KEY }}
         run: |
           set -euo pipefail
           test -n "$RELEASE_PRIVATE_KEY" || {
@@ -205,7 +206,9 @@ jobs:
           unsigned="$RUNNER_TEMP/update-manifest.unsigned.json"
           signature="$RUNNER_TEMP/update-manifest.signature"
           public_key="$RUNNER_TEMP/ieum-release-public.pem"
-          cleanup() { rm -f "$private_key" "$unsigned" "$signature" "$public_key"; }
+          pq_key="$RUNNER_TEMP/ieum-release-pq.key"
+          pq_signature="$RUNNER_TEMP/update-manifest.pq-signature"
+          cleanup() { rm -f "$private_key" "$unsigned" "$signature" "$public_key" "$pq_key" "$pq_signature"; }
           trap cleanup EXIT
           umask 077
           printf '%s\n' "$RELEASE_PRIVATE_KEY" > "$private_key"
@@ -258,8 +261,22 @@ jobs:
           openssl pkeyutl -verify -rawin -pubin -inkey "$public_key" \
             -in "$unsigned" -sigfile "$signature"
 
+          # 양자내성 이중 서명(ML-DSA-65). config/update.json에 release_pq_address가 있으면 필수입니다.
+          expected_pq="$(python -c 'import json; print(json.load(open("config/update.json")).get("release_pq_address") or "")')"
+          ieum_bin="release/ieum-chain-linux-x86_64"
+          chmod +x "$ieum_bin"
+          if [ -n "$RELEASE_PQ_KEY" ]; then
+            printf '%s\n' "$RELEASE_PQ_KEY" > "$pq_key"
+            "$ieum_bin" release-key sign-pq --key-file "$pq_key" --unsigned-manifest "$unsigned" > "$pq_signature"
+            rm -f "$pq_key"
+          elif [ -n "$expected_pq" ]; then
+            echo "config/update.json pins release_pq_address but IEUM_RELEASE_PQ_KEY secret is missing." >&2
+            exit 1
+          fi
+
           UNSIGNED_MANIFEST="$unsigned" \
           SIGNATURE_FILE="$signature" \
+          PQ_SIGNATURE_FILE="$pq_signature" \
           SIGNED_MANIFEST="release/update-manifest.json" \
           python - <<'PY'
           import json
@@ -269,10 +286,17 @@ jobs:
           with open(os.environ["UNSIGNED_MANIFEST"], encoding="utf-8") as file:
               manifest = json.load(file)
           manifest["signature"] = pathlib.Path(os.environ["SIGNATURE_FILE"]).read_bytes().hex()
+          pq_path = pathlib.Path(os.environ["PQ_SIGNATURE_FILE"])
+          if pq_path.exists() and pq_path.stat().st_size > 0:
+              manifest["pq_signature"] = pq_path.read_text(encoding="utf-8").strip()
           with open(os.environ["SIGNED_MANIFEST"], "w", encoding="utf-8") as file:
               json.dump(manifest, file, ensure_ascii=False, indent=2)
               file.write("\n")
           PY
+
+          release_keys="$expected_key"
+          if [ -n "$expected_pq" ]; then release_keys="$expected_key,$expected_pq"; fi
+          "$ieum_bin" release-key verify --manifest release/update-manifest.json --release-keys "$release_keys"
 
       - name: Create release
         env:
