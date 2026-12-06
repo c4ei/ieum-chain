@@ -296,7 +296,7 @@ jobs:
 
           release_keys="$expected_key"
           if [ -n "$expected_pq" ]; then release_keys="$expected_key,$expected_pq"; fi
-          "$ieum_bin" release-key verify --manifest release/update-manifest.json --release-keys "$release_keys"
+          "$ieum_bin" release-key verify --manifest "$PWD/release/update-manifest.json" --release-keys "$release_keys"
 
       - name: Create release
         env:
