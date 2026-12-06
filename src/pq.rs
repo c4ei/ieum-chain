@@ -16,6 +16,10 @@ const ADDRESS_DOMAIN: &[u8] = b"IEUM-PQ-ADDR-V1";
 pub const PQ_PROTOCOL_VERSION: u32 = 9;
 /// 이 버전부터 secp256k1(0x·MetaMask)·Ed25519로 서명한 사용자 거래를 거부한다.
 pub const LEGACY_SIGNATURE_SUNSET_PROTOCOL_VERSION: u32 = 10;
+/// 이 버전부터 ieum1 계정이 계약을 배포·호출하고(`PqEvm`), 옛 서명의 EVM 거래는
+/// 계약 배포와 코드가 있는 주소 호출만 받는다(calldata를 붙인 0x→0x 송금 차단).
+pub const PQ_EVM_PROTOCOL_VERSION: u32 = 11;
+const EVM_ALIAS_DOMAIN: &[u8] = b"IEUM-PQ-EVM-V1";
 
 /// 보내는 주소·받는 주소·거래 동작 중 하나라도 PQ 주소를 쓰는지.
 pub fn transaction_uses_pq(tx: &crate::model::Transaction) -> bool {
@@ -36,6 +40,16 @@ pub fn check_transaction_protocol(
             "양자내성(ieum1) 계정 거래는 프로토콜 v{PQ_PROTOCOL_VERSION} 활성화 높이 이전에 사용할 수 없습니다."
         ));
     }
+    if let crate::model::TransactionAction::PqEvm { .. } = &tx.action {
+        if protocol < PQ_EVM_PROTOCOL_VERSION {
+            return Err(format!(
+                "ieum1 계정의 계약 호출은 프로토콜 v{PQ_EVM_PROTOCOL_VERSION} 활성화 높이 이전에 사용할 수 없습니다."
+            ));
+        }
+        if !tx.from.starts_with("ieum1") {
+            return Err("PqEvm 거래는 ieum1 계정만 보낼 수 있습니다.".into());
+        }
+    }
     if protocol >= LEGACY_SIGNATURE_SUNSET_PROTOCOL_VERSION
         && !tx.from.starts_with("ieum1")
         && !legacy_transaction_allowed_after_sunset(tx)
@@ -45,6 +59,43 @@ pub fn check_transaction_protocol(
         ));
     }
     Ok(())
+}
+
+/// 블록 검증·제안·RPC 제출에서 쓰는 전체 검사입니다. 현재 계약 코드가 필요한 규칙을 더합니다.
+/// v11부터 옛 서명의 EVM 거래는 계약 배포이거나, 코드가 이미 있는 주소를 부를 때만 받습니다.
+/// (같은 블록에서 막 배포한 계약을 옛 서명으로 바로 부르는 거래는 다음 블록으로 미뤄집니다.)
+pub fn check_transaction_protocol_with_state(
+    tx: &crate::model::Transaction,
+    protocol: u32,
+    evm: &crate::evm::EvmState,
+) -> Result<(), String> {
+    check_transaction_protocol(tx, protocol)?;
+    if protocol >= PQ_EVM_PROTOCOL_VERSION
+        && !tx.from.starts_with("ieum1")
+        && matches!(tx.action, crate::model::TransactionAction::Evm)
+        && !tx.to.is_empty()
+        && evm.code_of(&tx.to).is_none()
+    {
+        return Err(format!(
+            "프로토콜 v{PQ_EVM_PROTOCOL_VERSION}부터 옛 서명(0x) 거래의 calldata는 계약 주소로만 보낼 수 있습니다. ieum1 계정으로 옮기세요."
+        ));
+    }
+    Ok(())
+}
+
+/// ieum1 계정이 EVM 안에서 쓰는 20바이트 주소(msg.sender)입니다.
+/// keccak256("IEUM-PQ-EVM-V1" ‖ 주소 버전 ‖ 주소 해시 32바이트)의 뒤 20바이트입니다.
+/// 이 주소에 대응하는 secp256k1 개인키는 없으므로 ieum1 키로만 움직일 수 있습니다.
+pub fn pq_evm_address(address: &str) -> Result<String, String> {
+    use sha3::Keccak256;
+    let (scheme, hash) = decode_pq_address(address)?;
+    let version = scheme.address_version().ok_or("PQ 주소 버전이 아닙니다.")?;
+    let mut hasher = Keccak256::new();
+    hasher.update(EVM_ALIAS_DOMAIN);
+    hasher.update([version]);
+    hasher.update(hash);
+    let digest = hasher.finalize();
+    Ok(format!("0x{}", hex::encode(&digest[12..])))
 }
 
 /// v10 일몰 뒤 옛 서명(0x·Ed25519)으로 허용하는 거래입니다.
@@ -520,6 +571,56 @@ mod tests {
             check_transaction_protocol(&tx(zero, TransactionAction::ClaimUnbonded), v10).is_err()
         );
         assert!(check_transaction_protocol(&tx(zero, TransactionAction::Transfer), 9).is_ok());
+    }
+
+    #[test]
+    fn v11_pq_evm_and_legacy_calldata_rules() {
+        use crate::model::{Transaction, TransactionAction};
+        let pq = "ieum1qxz6nwxygaagc5s0pgn9xzrvmjkmsfcg2dj82n3erlhktw28j3zswm776y6";
+        let contract = "0x00000000000000000000000000000000000000cc";
+        let eoa = "0x00000000000000000000000000000000000000aa";
+        let tx = |from: &str, to: &str, action: TransactionAction| Transaction {
+            from: from.into(),
+            to: to.into(),
+            amount: 0,
+            fee: 1,
+            nonce: 0,
+            action,
+            signature: String::new(),
+        };
+        let call = || TransactionAction::PqEvm {
+            data: "00".into(),
+            gas_limit: 1,
+            gas_price: 1,
+        };
+        let mut evm = crate::evm::EvmState::default();
+        evm.code.insert(contract.into(), "00".into());
+        let legacy = "0x00000000000000000000000000000000000000bb";
+        let v11 = PQ_EVM_PROTOCOL_VERSION;
+        // PqEvm은 v11 이전과 0x 계정에서 거부
+        assert!(check_transaction_protocol(&tx(pq, contract, call()), 10).is_err());
+        assert!(check_transaction_protocol(&tx(legacy, contract, call()), v11).is_err());
+        assert!(
+            check_transaction_protocol_with_state(&tx(pq, contract, call()), v11, &evm).is_ok()
+        );
+        // 옛 서명 EVM: 배포·계약 호출은 허용, 코드 없는 주소로 calldata는 v11부터 거부
+        let legacy_evm = |to: &str| tx(legacy, to, TransactionAction::Evm);
+        assert!(check_transaction_protocol_with_state(&legacy_evm(contract), v11, &evm).is_ok());
+        assert!(check_transaction_protocol_with_state(&legacy_evm(""), v11, &evm).is_ok());
+        assert!(check_transaction_protocol_with_state(&legacy_evm(eoa), v11, &evm).is_err());
+        assert!(check_transaction_protocol_with_state(&legacy_evm(eoa), 10, &evm).is_ok());
+    }
+
+    #[test]
+    fn pq_evm_address_is_stable_and_distinct() {
+        let key = PqKey::from_seed(SigScheme::MlDsa44, [7; 32]).unwrap();
+        let alias = pq_evm_address(&key.address()).unwrap();
+        assert_eq!(alias.len(), 42);
+        assert!(alias.starts_with("0x"));
+        assert_eq!(alias, pq_evm_address(&key.address()).unwrap());
+        let other = PqKey::from_seed(SigScheme::MlDsa44, [8; 32]).unwrap();
+        assert_ne!(alias, pq_evm_address(&other.address()).unwrap());
+        assert!(pq_evm_address("0x00000000000000000000000000000000000000aa").is_err());
     }
 
     #[test]

@@ -118,10 +118,12 @@ pub struct EvmCall {
 /// 이 거래를 EVM으로 실행해야 하는지 판단합니다.
 /// 계약 배포·호출 거래와, raw 거래로 코드가 있는 주소에 보내는 송금이 대상입니다.
 pub fn is_evm_transaction(tx: &Transaction, evm: &EvmState) -> bool {
-    matches!(tx.action, TransactionAction::Evm)
-        || (tx.action.is_transfer()
-            && tx.signature.starts_with("ethraw:")
-            && evm.code.contains_key(&normalize(&tx.to)))
+    matches!(
+        tx.action,
+        TransactionAction::Evm | TransactionAction::PqEvm { .. }
+    ) || (tx.action.is_transfer()
+        && tx.signature.starts_with("ethraw:")
+        && evm.code.contains_key(&normalize(&tx.to)))
 }
 
 /// 블록 하나에 담긴 EVM 거래 gasLimit 합계입니다.
@@ -229,6 +231,43 @@ pub fn execute_transaction(
     }
     let receipt = receipt_from(&result, 0, 0);
     Ok((receipt, fee))
+}
+
+/// ieum1 계정의 계약 거래(프로토콜 v11)를 실행합니다.
+///
+/// EVM 안에서는 ieum1 주소 대신 별칭 0x 주소([`crate::pq::pq_evm_address`])가 msg.sender입니다.
+/// 실행 동안만 ieum1 잔액을 별칭으로 옮기고, 끝나면 별칭 잔액 전부(다른 사람이 별칭으로 보낸
+/// 코인 포함)를 다시 ieum1 계정으로 모읍니다. 별칭의 nonce는 거래 nonce(ieum1 nonce)를 씁니다.
+pub fn execute_pq_transaction(
+    ctx: BlockContext<'_>,
+    owner: &str,
+    call: &EvmCall,
+    balances: &mut HashMap<Address, u128>,
+    nonces: &mut HashMap<Address, u64>,
+    evm: &mut EvmState,
+) -> Result<(EvmReceipt, u128), String> {
+    let alias = address_key(call.caller);
+    if evm.code.contains_key(&alias) {
+        return Err("ieum1 EVM 주소에 계약 코드가 있어 실행할 수 없습니다.".into());
+    }
+    let owner_existed = balances.contains_key(owner);
+    let owner_balance = balances.remove(owner).unwrap_or(0);
+    let alias_balance = balances.remove(&alias).unwrap_or(0);
+    let combined = owner_balance
+        .checked_add(alias_balance)
+        .ok_or("ieum1 잔액 합계가 u128 범위를 넘습니다.")?;
+    balances.insert(alias.clone(), combined);
+    let previous_alias_nonce = nonces.insert(alias.clone(), call.nonce);
+    let outcome = execute_transaction(ctx, call, balances, nonces, evm)?;
+    let after = balances.remove(&alias).unwrap_or(0);
+    if after > 0 || owner_existed {
+        balances.insert(owner.to_string(), after);
+    }
+    match previous_alias_nonce {
+        Some(nonce) => nonces.insert(alias, nonce),
+        None => nonces.remove(&alias),
+    };
+    Ok(outcome)
 }
 
 /// 상태를 바꾸지 않는 시뮬레이션(eth_call, eth_estimateGas)입니다.
@@ -726,5 +765,76 @@ mod tests {
         assert!(h.chain.evm().is_empty());
         assert!(h.chain.evm_receipts().is_empty());
         assert_ne!(h.chain.state_hash(), before);
+    }
+
+    #[test]
+    fn pq_account_deploys_and_calls_contract_through_alias() {
+        use crate::pq::{PqKey, SigScheme, pq_evm_address};
+        let key = PqKey::from_seed(SigScheme::MlDsa44, [7; 32]).unwrap();
+        let owner = key.address();
+        let alias = pq_evm_address(&owner).unwrap();
+        // 누군가 미리 별칭 주소로 보낸 코인 5 IEUM도 첫 계약 거래 때 ieum1로 모입니다.
+        let mut h = Harness {
+            chain: Blockchain::with_chain_id(
+                CHAIN_ID,
+                vec![(owner.clone(), 100 * ONE), (alias.clone(), 5 * ONE)],
+            ),
+            nonce: 0,
+            alice: alias.clone(),
+        };
+        let pq_tx = |to: &str, data: Vec<u8>, gas: u64, nonce: u64| {
+            let mut tx = Transaction {
+                from: owner.clone(),
+                to: to.into(),
+                amount: 0,
+                fee: u128::from(gas) * 1_000,
+                nonce,
+                action: TransactionAction::PqEvm {
+                    data: hex::encode(data),
+                    gas_limit: gas,
+                    gas_price: 1_000,
+                },
+                signature: String::new(),
+            };
+            tx.signature = key.sign_hex(&tx.signing_bytes());
+            tx
+        };
+        let supply = 1_000 * ONE;
+        let mut code = hex::decode(TOKEN.trim()).unwrap();
+        code.extend(word_u256(supply));
+        let deploy = pq_tx("", code, 5_000_000, 0);
+        let deploy_id = deploy.id();
+        h.block(vec![deploy]).unwrap();
+        let receipt = h.chain.evm_receipt(&deploy_id).cloned().unwrap();
+        assert!(receipt.status, "배포 실패: {}", receipt.output);
+        let token = receipt.contract_address.unwrap();
+        assert_eq!(token, create_address(parse_address(&alias).unwrap(), 0));
+
+        let bob = "0x00000000000000000000000000000000000000b0";
+        let mut data = selector("transfer(address,uint256)");
+        data.extend(word_address(bob));
+        data.extend(word_u256(7 * ONE));
+        let call = pq_tx(&token, data, 200_000, 1);
+        let call_id = call.id();
+        h.block(vec![call]).unwrap();
+        let second = h.chain.evm_receipt(&call_id).cloned().unwrap();
+        assert!(second.status);
+
+        let mut query = selector("balanceOf(address)");
+        query.extend(word_address(bob));
+        assert_eq!(h.view(&token, query), word_u256(7 * ONE));
+        // 잔액은 ieum1 계정에만 남고 별칭 잔액·nonce 기록은 남지 않습니다.
+        let fees = u128::from(receipt.gas_used + second.gas_used) * 1_000;
+        assert_eq!(h.chain.balance_of(&owner), 105 * ONE - fees);
+        assert_eq!(h.chain.balance_of(&alias), 0);
+        assert_eq!(h.chain.next_nonce(&owner), 2);
+        assert_eq!(h.chain.next_nonce(&alias), 0);
+        assert_eq!(h.total_supply(), 105 * ONE);
+
+        // fee가 gasLimit × gasPrice와 다르면 블록 전체를 거부합니다.
+        let mut bad = pq_tx(&token, selector("boom()"), 100_000, 2);
+        bad.fee += 1;
+        bad.signature = key.sign_hex(&bad.signing_bytes());
+        assert!(h.block(vec![bad]).is_err());
     }
 }

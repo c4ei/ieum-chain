@@ -10,7 +10,7 @@ IEUM 실서버 종합 진단 도구 v1.0.3.1
 
 옵션:
   -h                사용법 출력
-  -H RPC_HOST       RPC 주소 (기본값: 127.0.0.1)
+  -H RPC_HOST       RPC 주소 (기본값: Compose .env의 IEUM_RPC_HOST, 없으면 127.0.0.1)
   -p PORTS          쉼표 구분 RPC 포트 (기본값: 8989,8990,8991,8992)
   -c COMPOSE_DIR    Compose 디렉터리 (기본값: /opt/ieum-docker-four-node)
   -s LOG_SINCE      Docker 로그 범위 (기본값: 10m)
@@ -21,7 +21,7 @@ IEUM 실서버 종합 진단 도구 v1.0.3.1
 EOF
 }
 
-rpc_host=127.0.0.1
+rpc_host="${IEUM_RPC_HOST:-}"
 ports_csv=8989,8990,8991,8992
 compose_dir=/opt/ieum-docker-four-node
 log_since=10m
@@ -40,6 +40,13 @@ done
 for command_name in curl python3 docker sha256sum; do
   command -v "$command_name" >/dev/null || { echo "[오류] 필요한 명령이 없습니다: $command_name" >&2; exit 2; }
 done
+
+# 4노드 Compose는 RPC를 127.0.0.1이 아닌 IEUM_RPC_HOST에 엽니다(update-four-nodes.sh와 같은 값).
+# .env 전체를 source하지 않고 이 값 한 줄만 읽습니다.
+if [[ -z "$rpc_host" && -r "$compose_dir/.env" ]]; then
+  rpc_host="$(sed -n 's/^IEUM_RPC_HOST=//p' "$compose_dir/.env" | tail -n 1 | tr -d "\"'[:space:]")"
+fi
+rpc_host="${rpc_host:-127.0.0.1}"
 
 IFS=',' read -r -a ports <<<"$ports_csv"
 echo "===== IEUM 실서버 진단 시작 ====="

@@ -1,5 +1,14 @@
 # 변경 기록
 
+## 1.0.27.0 - 2026-12-06
+
+- **v11 ieum1 계약 호출 · 선셋 빈틈 막기, 활성 높이 20.** 상세: `docs/VERSION_1.0.27.0_PQ_EVM.md`.
+  - 새 거래 동작 `pq_evm { data, gas_limit, gas_price }`: ieum1 계정이 계약을 배포·호출합니다. fee는 gas_limit × gas_price와 같아야 하고, 쓰지 않은 가스는 돌려받습니다.
+  - 계약 안의 호출자는 별칭 0x 주소 `keccak256("IEUM-PQ-EVM-V1" ‖ 버전 ‖ 주소 해시)[12..]`입니다. 실행 동안만 ieum1 잔액을 별칭으로 옮기고, 끝나면 별칭 잔액 전부를 ieum1로 모읍니다. 새 RPC `ieum_pqEvmAddress`.
+  - v11부터 0x·Ed25519 서명의 EVM 거래는 계약 배포이거나 코드가 있는 주소 호출일 때만 받습니다(calldata를 붙인 0x→0x 송금 차단).
+  - `scripts/diagnose-ieum-server.sh`가 RPC 주소를 Compose `.env`의 `IEUM_RPC_HOST`에서 읽습니다(127.0.0.1로 붙지 않던 문제).
+  - 지갑 1.0.5.0과의 교차 시험(PqEvm 서명·별칭 주소·ieum1 보상 연결)을 `tests/wallet_signing_vectors.rs`에 추가했습니다.
+
 ## 1.0.26.0 - 2026-12-06
 
 - **v10 옛 서명 선셋(전환 단계), 활성 높이 10.** 상세: `docs/VERSION_1.0.26.0_LEGACY_SUNSET.md`.
