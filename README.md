@@ -11,13 +11,13 @@ NIST 표준 **ML-DSA (FIPS 204)** 서명과 **ML-KEM (FIPS 203)** 키 교환으�
 | 지금 저장하고 나중에 해독 (HNDL) | X25519 키 교환 → 취약 | **X25519 + ML-KEM 하이브리드** → 둘 다 깨야 해독 |
 | 블록·주소 해시 | SHA-256 · Keccak | 그대로 유지 (그로버 공격에도 128비트 보안) |
 
-`상태: v1.0.26.0 — 0x 서명 일몰(높이 10, ieum1 이동·EVM만 허용) · 검증자 ML-DSA-65 · 재단 ML-DSA-44 · 노드 간 X25519MLKEM768 · 업데이트 ML-DSA 이중 서명 · 지갑 ieum1 계정(1.0.4.0)` · 상세 계획 → [`docs/PQC_PLAN.md`](docs/PQC_PLAN.md) · 릴리스 → [`docs/VERSION_1.0.26.0_LEGACY_SUNSET.md`](docs/VERSION_1.0.26.0_LEGACY_SUNSET.md)
+`상태: v1.0.26.0 — 0x 서명 선셋(높이 10, ieum1 이동·EVM만 허용) · 검증자 ML-DSA-65 · 재단 ML-DSA-44 · 노드 간 X25519MLKEM768 · 업데이트 ML-DSA 이중 서명 · 지갑 ieum1 계정(1.0.4.0)` · 상세 계획 → [`docs/PQC_PLAN.md`](docs/PQC_PLAN.md) · 릴리스 → [`docs/VERSION_1.0.26.0_LEGACY_SUNSET.md`](docs/VERSION_1.0.26.0_LEGACY_SUNSET.md)
 
 </div>
 
 > ✅ v1.0.24.0부터 합의 서명(검증자)과 노드 간 키 교환이 양자내성입니다. 사용자 계정은 `ieum1`(ML-DSA-44)을 기본으로 씁니다.
 
-## ⚠️ 0x(MetaMask) 서명 일몰 — v1.0.26.0, 메인넷 높이 10부터
+## ⚠️ 0x(MetaMask) 서명 선셋 — v1.0.26.0, 메인넷 높이 10부터
 
 양자 컴퓨터는 공개된 0x·Ed25519 공개키에서 개인키를 계산할 수 있습니다. 그래서 높이 10부터 옛 서명으로는 **돈을 다른 0x 주소로 보낼 수 없습니다.** 잔액은 언제든 `ieum1` 주소로 옮길 수 있습니다.
 

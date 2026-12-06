@@ -12,7 +12,7 @@
 | 재단 주소 | `0x356456…`(secp256k1) | **`ieum1qxz6nwxy…776y6`**(ML-DSA-44) |
 | 노드 간 키 교환 | X25519MLKEM768 (1.0.22.0부터) | 같음 |
 | 계정 | 0x(secp256k1)·ieum1(ML-DSA-44) | 같음. 높이 1부터 v9로 ieum1 거래 허용 |
-| 0x·MetaMask 일몰(v10) | 없음 | **넣지 않음**. 지갑 ML-DSA 지원 뒤 따로 정한다 |
+| 0x·MetaMask 선셋(v10) | 없음 | **넣지 않음**. 지갑 ML-DSA 지원 뒤 따로 정한다 |
 | 업그레이드 일정 | `config/upgrades.json` | 제네시스에 고정(`pq-genesis-v9`, 높이 1). 파일은 무시 |
 
 ### 잔액·nonce 이월
@@ -57,6 +57,6 @@ sudo bash scripts/pq-r2-apply.sh           # 적용
 
 ## 남은 것
 
-- 지갑(ieum-wallet) ML-DSA 서명 지원 → 그 뒤 v10(0x 일몰) 높이 결정
+- 지갑(ieum-wallet) ML-DSA 서명 지원 → 그 뒤 v10(0x 선셋) 높이 결정
 - 릴리스 업데이트 manifest ML-DSA 이중 서명
 - relay(Noise) 경로 키 교환, 바이트당 수수료
