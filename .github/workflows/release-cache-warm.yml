@@ -1,0 +1,75 @@
+name: Warm release build cache
+
+# 태그 릴리스 빌드는 main 브랜치에서 저장된 캐시만 복원할 수 있습니다.
+# 의존성이 바뀔 때와 매주 한 번 main에서 4개 타깃의 의존성 캐시를 미리 만들어 릴리스 빌드 시간을 줄입니다.
+"on":
+  push:
+    branches:
+      - main
+    paths:
+      - Cargo.lock
+      - Cargo.toml
+      - vendor/**
+      - .github/workflows/release-cache-warm.yml
+  schedule:
+    - cron: "23 18 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-cache-warm
+  cancel-in-progress: true
+
+jobs:
+  warm:
+    name: warm ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: macos-15-intel
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+
+      - name: Install static SQLite on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          vcpkg install sqlite3:x64-windows-static
+          $sqliteLib = Join-Path `
+            $env:VCPKG_INSTALLATION_ROOT `
+            "installed\x64-windows-static\lib"
+          "RUSTFLAGS=-Ctarget-feature=+crt-static -Lnative=$sqliteLib" |
+            Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install SQLite on Linux
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: |
+          sudo apt-get update \
+            -o Acquire::Retries=3 \
+            -o Acquire::http::Timeout=20 \
+            -o Acquire::https::Timeout=20
+          sudo apt-get install -y --no-install-recommends libsqlite3-dev
+
+      - name: Build release dependencies
+        run: cargo build --release --locked --target ${{ matrix.target }}
