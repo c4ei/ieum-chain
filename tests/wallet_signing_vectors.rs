@@ -44,3 +44,39 @@ fn wallet_legacy_transfer_to_pq_address_verifies_in_core() {
     );
     check_transaction_protocol(&tx, 9).unwrap();
 }
+
+#[test]
+fn wallet_pq_evm_call_verifies_in_core() {
+    let vectors = vectors();
+    let tx = transaction(&vectors["pqEvm"]);
+    verify_transaction(&tx).unwrap();
+    assert_eq!(
+        format!("0x{}", tx.id()),
+        vectors["pqEvmId"].as_str().unwrap()
+    );
+    let call = ieum_chain::raw_transaction::evm_call(&tx).unwrap().unwrap();
+    assert_eq!(
+        ieum_chain::evm::address_key(call.caller),
+        vectors["pqEvmAddress"].as_str().unwrap()
+    );
+    assert_eq!(
+        ieum_chain::pq::pq_evm_address(&tx.from).unwrap(),
+        vectors["pqEvmAddress"].as_str().unwrap()
+    );
+    assert_eq!(call.data, hex::decode("a9059cbb").unwrap());
+    assert_eq!(
+        (call.gas_limit, call.gas_price, call.value),
+        (200_000, 1_000, 5)
+    );
+    check_transaction_protocol(&tx, 11).unwrap();
+    assert!(check_transaction_protocol(&tx, 10).is_err());
+}
+
+#[test]
+fn wallet_pq_reward_link_verifies_in_core() {
+    let link: ieum_chain::reward_link::RewardLink =
+        serde_json::from_value(vectors()["rewardLink"].clone()).unwrap();
+    link.verify("12D3KooWAbCdEfGhJkLmNpQrStUvWxYz123456789aBcDeFgHi")
+        .unwrap();
+    assert!(link.verify("12D3KooWOtherPeer").is_err());
+}

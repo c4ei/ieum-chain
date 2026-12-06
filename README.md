@@ -11,7 +11,7 @@ NIST 표준 **ML-DSA (FIPS 204)** 서명과 **ML-KEM (FIPS 203)** 키 교환으�
 | 지금 저장하고 나중에 해독 (HNDL) | X25519 키 교환 → 취약 | **X25519 + ML-KEM 하이브리드** → 둘 다 깨야 해독 |
 | 블록·주소 해시 | SHA-256 · Keccak | 그대로 유지 (그로버 공격에도 128비트 보안) |
 
-`상태: v1.0.26.0 — 0x 서명 선셋(높이 10, ieum1 이동·EVM만 허용) · 검증자 ML-DSA-65 · 재단 ML-DSA-44 · 노드 간 X25519MLKEM768 · 업데이트 ML-DSA 이중 서명 · 지갑 ieum1 계정(1.0.4.0)` · 상세 계획 → [`docs/PQC_PLAN.md`](docs/PQC_PLAN.md) · 릴리스 → [`docs/VERSION_1.0.26.0_LEGACY_SUNSET.md`](docs/VERSION_1.0.26.0_LEGACY_SUNSET.md)
+`상태: v1.0.27.0 — 0x 서명 선셋(높이 10) · ieum1 계약 호출(높이 20, v11) · 검증자 ML-DSA-65 · 재단 ML-DSA-44 · 노드 간 X25519MLKEM768 · 업데이트 ML-DSA 이중 서명 · 지갑 ieum1 계정(1.0.4.0)` · 상세 계획 → [`docs/PQC_PLAN.md`](docs/PQC_PLAN.md) · 릴리스 → [`docs/VERSION_1.0.27.0_PQ_EVM.md`](docs/VERSION_1.0.27.0_PQ_EVM.md)
 
 </div>
 
@@ -29,8 +29,15 @@ NIST 표준 **ML-DSA (FIPS 204)** 서명과 **ML-KEM (FIPS 203)** 키 교환으�
 - **지갑 사용자**: IEUM Wallet 1.0.4.0의 "양자내성 계정 (ieum1)" → **0x 잔액 전부 ieum1로 옮기기**. ieum1 계정은 같은 12단어 SEED에서 만들어져 따로 백업할 필요가 없습니다.
 - **노드 운영자**: 보상 지갑은 `ieum-chain reward send --to ieum1… --amount …`로, 옛 Ed25519 검증자 수수료는 `validator-key transfer --to ieum1…`로 옮깁니다. 보상 적립 자체는 그대로 계속됩니다.
 - **서비스·사이트(aah.name 등)**: 0x 주소로 IEUM을 **보내는**(지급·환불·출금) 기능은 받는 주소를 ieum1로 바꾸거나 계약 호출로 처리해야 합니다. 0x 주소로 **받는** 것과 잔액 조회, 계약 호출은 그대로 됩니다.
-- **노드**: 1.0.26.0 미만은 높이 10 이후 블록을 받지 못할 수 있으니 업데이트하세요.
+- **노드**: 1.0.26.0 미만은 높이 10 이후, 1.0.27.0 미만은 높이 20 이후 블록을 받지 못할 수 있으니 업데이트하세요.
 - 상세: [`docs/VERSION_1.0.26.0_LEGACY_SUNSET.md`](docs/VERSION_1.0.26.0_LEGACY_SUNSET.md)
+
+### 높이 20(v11)부터 — ieum1 계약 호출 · 선셋 빈틈 막기
+
+- **ieum1 계정도 계약을 배포·호출합니다**(`pq_evm` 거래, `ieum_sendSignedTransaction`). 계약 안에서는 ieum1 주소 대신 고정된 0x 별칭 주소가 msg.sender가 됩니다(`ieum_pqEvmAddress`로 조회). 별칭에는 0x 개인키가 없어 ieum1 키로만 움직입니다.
+- **0x 서명의 calldata는 계약 주소로만 받습니다.** 0x 거래에 calldata를 붙여 코드 없는 주소로 보내던 우회 송금이 막힙니다. 계약 배포와 기존 계약 호출은 그대로 됩니다.
+- **노드 보상을 ieum1로 받기**: 지갑 1.0.5.0의 "내 노드" 또는 "양자내성 계정 → 계약용 주소 · 서버 노드 보상"에서 PeerId용 `reward_link.json`을 만들어 노드 `data/keys/`에 넣습니다.
+- 상세: [`docs/VERSION_1.0.27.0_PQ_EVM.md`](docs/VERSION_1.0.27.0_PQ_EVM.md)
 
 ---
 

@@ -13,12 +13,20 @@ const MAINNET_CHAIN_ID: u64 = 21_004;
 
 /// 제네시스를 바꾸지 않고 제네시스 일정 뒤에 덧붙이는 업그레이드입니다(제네시스 해시별).
 /// 새 항목은 운영 4노드가 모두 새 바이너리를 쓴 뒤의 높이로만 넣습니다.
-const POST_GENESIS_UPGRADES: &[(&str, &str, u64, u32)] = &[(
-    "4c7eded0f04919fd9b7906f8570fb58f655bd442e95ade730e0a655990fff4ee",
-    "legacy-signature-sunset-v10",
-    10,
-    10,
-)];
+const POST_GENESIS_UPGRADES: &[(&str, &str, u64, u32)] = &[
+    (
+        "4c7eded0f04919fd9b7906f8570fb58f655bd442e95ade730e0a655990fff4ee",
+        "legacy-signature-sunset-v10",
+        10,
+        10,
+    ),
+    (
+        "4c7eded0f04919fd9b7906f8570fb58f655bd442e95ade730e0a655990fff4ee",
+        "pq-evm-v11",
+        20,
+        11,
+    ),
+];
 /// 운영 4노드의 `config/upgrades.json`과 같아야 합니다. 새 업그레이드는 양쪽에 같은 높이로 넣습니다.
 const MAINNET_UPGRADES: &str = include_str!("../config/upgrades_mainnet.json");
 
@@ -146,6 +154,8 @@ mod tests {
         );
         assert_eq!(mainnet.version_at(9), 9);
         assert_eq!(mainnet.version_at(10), 10);
+        assert_eq!(mainnet.version_at(19), 10);
+        assert_eq!(mainnet.version_at(20), 11);
         let other = UpgradeSchedule::from_genesis_with_extensions(&genesis_upgrades, "00");
         assert_eq!(other.version_at(1_000), 9);
     }

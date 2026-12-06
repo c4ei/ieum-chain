@@ -269,6 +269,7 @@ impl RpcNodeHandle {
                     | crate::model::TransactionAction::Delegate { .. }
                     | crate::model::TransactionAction::GrantAccrual { .. }
                     | crate::model::TransactionAction::Evm
+                    | crate::model::TransactionAction::PqEvm { .. }
                     | crate::model::TransactionAction::StorageRegister { .. }
                     | crate::model::TransactionAction::StorageDeal { .. }
             ) {
@@ -1717,6 +1718,21 @@ fn dispatch(
                 "protocolVersion": PROTOCOL_VERSION
             }))
         }
+        "ieum_pqEvmAddress" => {
+            // ieum1 계정이 계약 안에서 쓰는 0x 주소(msg.sender)와, 그 주소에 쌓여 다음 계약 거래 때
+            // ieum1로 모일 잔액을 알려 줍니다.
+            let address = string_param(params, 0)?;
+            let evm_address =
+                crate::pq::pq_evm_address(address).map_err(|message| (-32602, message))?;
+            let state = read_state(state)?;
+            let next = state.chain.tip_height().saturating_add(1);
+            Ok(json!({
+                "address": address,
+                "evmAddress": evm_address,
+                "pendingAliasBalance": state.chain.balance_of(&evm_address).to_string(),
+                "pqEvmActive": state.upgrade_schedule.version_at(next) >= crate::pq::PQ_EVM_PROTOCOL_VERSION
+            }))
+        }
         "ieum_protocolVersion" => Ok(json!({
             "nodeVersion": env!("CARGO_PKG_VERSION"),
             "protocolVersion": PROTOCOL_VERSION,
@@ -1779,6 +1795,27 @@ fn dispatch(
                     "계약 거래는 eth_sendRawTransaction(Ethereum 서명)으로만 보낼 수 있습니다."
                         .into(),
                 ));
+            }
+            if matches!(
+                transaction.action,
+                crate::model::TransactionAction::PqEvm { .. }
+            ) {
+                let call = crate::raw_transaction::evm_call(&transaction)
+                    .map_err(|message| (-32000, message))?
+                    .ok_or_else(|| (-32000, "계약 거래 내용을 읽지 못했습니다.".to_string()))?;
+                let guard = read_state(state)?;
+                let alias = crate::evm::address_key(call.caller);
+                let available = guard
+                    .chain
+                    .balance_of(&transaction.from)
+                    .saturating_add(guard.chain.balance_of(&alias));
+                let required = transaction.fee.checked_add(transaction.amount);
+                if required.is_none_or(|needed| available < needed) {
+                    return Err((
+                        -32000,
+                        "잔액이 value + gasLimit × gasPrice보다 적습니다.".into(),
+                    ));
+                }
             }
             {
                 let guard = read_state(state)?;
@@ -2251,11 +2288,12 @@ fn block_json(block: &Block, full_transactions: bool, chain_id: u64) -> Value {
 
 /// 동결 계정과 v6 이전 웹 적립 거래를 제출 단계에서 바로 거절해 이유를 알려 줍니다.
 fn submission_policy(state: &RpcState, transaction: &Transaction) -> Result<(), (i64, String)> {
-    crate::pq::check_transaction_protocol(
+    crate::pq::check_transaction_protocol_with_state(
         transaction,
         state
             .upgrade_schedule
             .version_at(state.chain.tip_height().saturating_add(1)),
+        state.chain.evm(),
     )
     .map_err(|message| (-32000, message))?;
     let now = unix_now();
@@ -2355,7 +2393,9 @@ fn ethereum_signature_json(transaction: &Transaction) -> (String, String, String
 /// 거래 조회 응답의 input: raw 거래는 실제 calldata, IEUM 위임 거래는 기존처럼 action JSON입니다.
 fn transaction_input(transaction: &Transaction) -> String {
     match &transaction.action {
-        crate::model::TransactionAction::Transfer | crate::model::TransactionAction::Evm => {
+        crate::model::TransactionAction::Transfer
+        | crate::model::TransactionAction::Evm
+        | crate::model::TransactionAction::PqEvm { .. } => {
             match crate::raw_transaction::evm_call(transaction) {
                 Ok(Some(call)) => format!("0x{}", hex::encode(call.data)),
                 _ => "0x".into(),

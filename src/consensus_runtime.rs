@@ -938,7 +938,7 @@ impl ConsensusRuntime {
             return Err("위임·페널티 기능은 프로토콜 v3 활성화 높이 이전에 사용할 수 없습니다.".into());
         }
         for tx in &block.transactions {
-            crate::pq::check_transaction_protocol(tx, protocol)?;
+            crate::pq::check_transaction_protocol_with_state(tx, protocol, self.chain.evm())?;
         }
         if protocol < crate::evm::EVM_PROTOCOL_VERSION
             && block

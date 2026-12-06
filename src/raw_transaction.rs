@@ -191,6 +191,14 @@ pub fn verify_embedded(transaction: &Transaction, expected_chain_id: u64) -> Res
 /// EVM으로 실행할 거래의 호출 내용입니다. 계약 거래가 아니면 None.
 /// 일반 송금(raw)도 받는 주소에 코드가 있으면 EVM으로 실행하므로 Transfer도 내용을 돌려줍니다.
 pub fn evm_call(transaction: &Transaction) -> Result<Option<crate::evm::EvmCall>, String> {
+    if let TransactionAction::PqEvm {
+        data,
+        gas_limit,
+        gas_price,
+    } = &transaction.action
+    {
+        return pq_evm_call(transaction, data, *gas_limit, *gas_price).map(Some);
+    }
     let Some(raw) = transaction.signature.strip_prefix("ethraw:") else {
         if matches!(transaction.action, TransactionAction::Evm) {
             return Err("계약 거래는 Ethereum raw 서명으로만 보낼 수 있습니다.".into());
@@ -224,6 +232,55 @@ pub fn evm_call(transaction: &Transaction) -> Result<Option<crate::evm::EvmCall>
         nonce: transaction.nonce,
     }))
 }
+
+/// ieum1 계정의 계약 거래(프로토콜 v11)를 EVM 호출 내용으로 바꿉니다.
+/// 호출자(msg.sender)는 [`crate::pq::pq_evm_address`]이고, fee는 gas_limit × gas_price와 같아야 합니다.
+fn pq_evm_call(
+    transaction: &Transaction,
+    data: &str,
+    gas_limit: u64,
+    gas_price: u64,
+) -> Result<crate::evm::EvmCall, String> {
+    if !transaction.from.starts_with("ieum1") {
+        return Err("PqEvm 거래는 ieum1 계정만 보낼 수 있습니다.".into());
+    }
+    if data.len() > 2 * MAX_PQ_EVM_DATA_BYTES
+        || data.starts_with("0x")
+        || data.bytes().any(|byte| byte.is_ascii_uppercase())
+    {
+        return Err("PqEvm data는 0x 없는 소문자 hex(최대 128KiB)여야 합니다.".into());
+    }
+    let data = hex::decode(data).map_err(|_| "PqEvm data가 올바른 hex가 아닙니다.")?;
+    let to = if transaction.to.is_empty() {
+        if data.is_empty() {
+            return Err("계약 배포 거래에 바이트코드가 없습니다.".into());
+        }
+        None
+    } else {
+        if transaction.to != transaction.to.to_ascii_lowercase() {
+            return Err("PqEvm 받는 주소는 소문자 0x 주소여야 합니다.".into());
+        }
+        Some(crate::evm::parse_address(&transaction.to)?)
+    };
+    if gas_limit == 0 || gas_limit > crate::evm::BLOCK_GAS_LIMIT {
+        return Err("gasLimit은 1 이상, 블록 가스 한도(30,000,000) 이하여야 합니다.".into());
+    }
+    if u128::from(gas_limit).checked_mul(u128::from(gas_price)) != Some(transaction.fee) {
+        return Err("PqEvm 거래의 fee는 gasLimit × gasPrice와 같아야 합니다.".into());
+    }
+    Ok(crate::evm::EvmCall {
+        caller: crate::evm::parse_address(&crate::pq::pq_evm_address(&transaction.from)?)?,
+        to,
+        value: transaction.amount,
+        data,
+        gas_limit,
+        gas_price: u128::from(gas_price),
+        nonce: transaction.nonce,
+    })
+}
+
+/// ieum1 계약 거래 calldata 최대 크기(계약 배포 한도 24KiB의 여유 있는 상한)입니다.
+pub const MAX_PQ_EVM_DATA_BYTES: usize = 128 * 1024;
 
 /// Ethereum 지갑이 계산하는 거래 해시(keccak256(raw))입니다. raw 거래가 아니면 None.
 pub fn ethereum_hash(transaction: &Transaction) -> Option<String> {

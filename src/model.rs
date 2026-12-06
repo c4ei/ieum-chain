@@ -40,6 +40,14 @@ pub enum TransactionAction {
     },
     /// 보관 중인 deal이 없는 제공자가 담보를 돌려받고 나갑니다(프로토콜 v8).
     StorageExit,
+    /// ieum1(ML-DSA) 계정의 계약 배포·호출입니다(프로토콜 v11). `to`가 빈 값이면 배포입니다.
+    /// fee는 gas_limit × gas_price와 같아야 합니다.
+    PqEvm {
+        /// calldata 또는 배포 바이트코드(소문자 hex, 0x 없음)
+        data: String,
+        gas_limit: u64,
+        gas_price: u64,
+    },
 }
 
 /// 사용자가 서명해 네트워크에 제출하는 가장 기본적인 코인 송금 거래입니다.
@@ -123,6 +131,17 @@ impl TransactionAction {
                 out
             }
             Self::StorageExit => vec![9],
+            Self::PqEvm {
+                data,
+                gas_limit,
+                gas_price,
+            } => {
+                let mut out = vec![10];
+                push_text(&mut out, data);
+                out.extend_from_slice(&gas_limit.to_be_bytes());
+                out.extend_from_slice(&gas_price.to_be_bytes());
+                out
+            }
         }
     }
 }

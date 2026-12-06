@@ -30,7 +30,7 @@ const DEFAULT_BOOTSTRAP_PEERS: [&str; 4] = [
 ];
 const SERVER_INSTANCE_PORT: u16 = 49_889;
 const CLIENT_INSTANCE_PORT: u16 = 49_890;
-const SUPPORTED_PROTOCOL_VERSION: u32 = 10;
+const SUPPORTED_PROTOCOL_VERSION: u32 = 11;
 
 #[derive(Clone, Debug)]
 struct ServiceObservation {
@@ -1630,7 +1630,7 @@ async fn main() -> Result<(), String> {
                             (evm_active || !matches!(tx.action, ieum_chain::model::TransactionAction::Evm))
                                 && (recovery_active || !matches!(tx.action, ieum_chain::model::TransactionAction::GrantAccrual { .. }))
                                 && (storage_active || !tx.action.is_storage())
-                                && ieum_chain::pq::check_transaction_protocol(tx, next_protocol).is_ok()
+                                && ieum_chain::pq::check_transaction_protocol_with_state(tx, next_protocol, consensus.chain.evm()).is_ok()
                         });
                         // 실제로 적용해 보고 실패하는 거래는 빼서, 확정 뒤 적용 실패로 체인이 멈추지 않게 합니다.
                         let (pending, rejected) = consensus.chain.select_executable(

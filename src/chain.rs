@@ -811,8 +811,11 @@ fn apply_transactions(
                 timestamp: block_timestamp,
                 producer,
             };
-            let (mut receipt, fee) =
-                crate::evm::execute_transaction(context, &call, balances, nonces, evm)?;
+            let (mut receipt, fee) = if matches!(tx.action, TransactionAction::PqEvm { .. }) {
+                crate::evm::execute_pq_transaction(context, &tx.from, &call, balances, nonces, evm)?
+            } else {
+                crate::evm::execute_transaction(context, &call, balances, nonces, evm)?
+            };
             receipt.height = block.height;
             receipt.index = index;
             receipts.insert(tx.id(), receipt);
@@ -925,7 +928,9 @@ fn apply_transactions(
                     "담보 반환 잔액이 u128 범위를 넘습니다.",
                 )?;
             }
-            TransactionAction::Evm => unreachable!("EVM 거래는 위에서 처리합니다."),
+            TransactionAction::Evm | TransactionAction::PqEvm { .. } => {
+                unreachable!("EVM 거래는 위에서 처리합니다.")
+            }
         }
         distribute_fee(balances, producer, tx.fee)?;
         nonces.insert(tx.from.clone(), expected_nonce + 1);
