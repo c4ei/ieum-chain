@@ -10,7 +10,7 @@
 | ML-DSA 서명 | `libcrux-ml-dsa` 0.0.12(FIPS 204). 계정 ML-DSA-44, 검증자 ML-DSA-65 | 없음 |
 | PQ 주소 | `ieum1` + bech32m(버전 + SHA3-256(공개키)), 64자 | 없음 |
 | PQ 계정 거래 | `ieum1` 계정의 송금·위임 (프로토콜 **v9**부터) | v9 일정 전에는 RPC·블록 검증에서 거절 |
-| 기존 서명 일몰 | secp256k1(0x·MetaMask)·Ed25519 사용자 거래 거절 (프로토콜 **v10**부터) | v10 일정 전에는 동작 같음 |
+| 기존 서명 선셋 | secp256k1(0x·MetaMask)·Ed25519 사용자 거래 거절 (프로토콜 **v10**부터) | v10 일정 전에는 동작 같음 |
 | PQ 검증자 | 검증자 ID로 ML-DSA-65 `ieum1` 주소 허용, 키 파일 `ml-dsa-65:<seed>` | 새 제네시스에서만 의미 있음 |
 | 노드 보상 주소 | `reward_link.json`에 `ieum1` 주소와 ML-DSA 서명 허용 | 없음 |
 | 지원 프로토콜 | `SUPPORTED_PROTOCOL_VERSION` 8 → 10 | 없음 |
@@ -52,7 +52,7 @@ ieum-chain validator-key generate --pq --output data/keys/consensus_signing.key
    ```json
    { "name": "pq-signatures-v9", "activation_height": <현재 높이 + 여유>, "protocol_version": 9 }
    ```
-3. **v10(일몰)은 넣지 않는다.** R2 제네시스 리셋 때 일정과 함께 정한다.
+3. **v10(선셋)은 넣지 않는다.** R2 제네시스 리셋 때 일정과 함께 정한다.
 
 ## 롤백
 

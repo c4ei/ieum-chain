@@ -1,7 +1,7 @@
 # IEUM Chain 양자내성암호(PQC) 전환 계획
 
 - 표준: NIST FIPS 204 (ML-DSA, 서명), FIPS 203 (ML-KEM, 키 교환)
-- 상태: **R1(v1.0.22.0)·R2(v1.0.23.0)·지갑 ieum1(wallet 1.0.4.0)·manifest PQ 서명(v1.0.25.0) 완료** — 검증자 ML-DSA-65, 재단 PQ, P2P 하이브리드 키 교환. 남은 것: v10(0x 서명) 일몰 높이 결정, relay(Noise) 경로 키 교환, 바이트당 수수료
+- 상태: **R1(v1.0.22.0)·R2(v1.0.23.0)·지갑 ieum1(wallet 1.0.4.0)·manifest PQ 서명(v1.0.25.0) 완료** — 검증자 ML-DSA-65, 재단 PQ, P2P 하이브리드 키 교환. 남은 것: v10(0x 서명) 선셋 높이 결정, relay(Noise) 경로 키 교환, 바이트당 수수료
 - 릴리스 묶음
   - R1 v1.0.22.0: 서명 추상화, ML-DSA 계정·검증자 지원, PQ 주소, v9/v10 규칙(비활성), P2P X25519MLKEM768 → [`VERSION_1.0.22.0_PQC.md`](VERSION_1.0.22.0_PQC.md)
   - R2 v1.0.23.0: PQ 제네시스(잔액·nonce 이월, 검증자 ML-DSA-65, 재단 ML-DSA-44, v9 높이 1) → [`VERSION_1.0.23.0_PQ_GENESIS.md`](VERSION_1.0.23.0_PQ_GENESIS.md)
@@ -28,7 +28,7 @@
 
 | 항목 | 제안 |
 |---|---|
-| 계정 방식 | **B. 하이브리드** — ML-DSA 기본, secp256k1은 일몰 높이 이후 거부 |
+| 계정 방식 | **B. 하이브리드** — ML-DSA 기본, secp256k1은 선셋 높이 이후 거부 |
 | 계정 서명 | ML-DSA-44 (공개키 1,312B / 서명 2,420B) |
 | 검증자 서명 | ML-DSA-65 (공개키 1,952B / 서명 3,309B) |
 | P2P 키 교환 | X25519MLKEM768 하이브리드 (rustls + aws-lc-rs) |
@@ -74,7 +74,7 @@ pub fn expected_lengths(scheme: SigScheme) -> (usize /*pk*/, usize /*sig*/);
 
 - `verify_transaction`에 `ieum1…` 주소 분기 추가 (ML-DSA-44).
 - 키 이관 거래 `KeyMigration { from_secp, to_pq, sig_secp, sig_pq }` — 두 키 모두 서명.
-- 일몰: 높이 X부터 secp256k1 신규 거래 거부(이관 거래만 허용).
+- 선셋: 높이 X부터 secp256k1 신규 거래 거부(이관 거래만 허용).
 - 노드 보상 지갑·`NodeRewardRegistration`도 같은 방식으로 전환.
 - 바이트당 수수료 도입 (PQ 거래는 약 25~30배 큼).
 - ieum-wallet에 ML-DSA 서명 추가. PQ 계정은 MetaMask 사용 불가.
@@ -98,7 +98,7 @@ pub fn expected_lengths(scheme: SigScheme) -> (usize /*pk*/, usize /*sig*/);
 | 거부 케이스 | 잘린 서명, 길이 불일치, 다른 scheme 공개키, 노름 초과 서명(RUSTSEC 사례) |
 | 회귀 | 기존 Ed25519·secp256k1·ethraw 경로 테스트 전부 통과(0단계 동작 불변) |
 | 합의 | 4검증자 로컬 네트워크에서 ML-DSA-65 투표로 블록 확정, 이중서명 증거 검증 |
-| 이관 | secp → PQ 이관 거래, 일몰 높이 전후 거부 동작 |
+| 이관 | secp → PQ 이관 거래, 선셋 높이 전후 거부 동작 |
 | 성능 | 서명·검증 시간, 블록/거래 크기, 높이당 합의 트래픽 측정 |
 
 테스트 키는 `[1u8; 32]` 같은 무의미한 더미 시드만 사용한다. 실제 키·비밀번호는 코드와 문서에 쓰지 않는다.
