@@ -2,5 +2,6 @@
   "enabled": true,
   "manifest_url": "https://raw.githubusercontent.com/c4ei/ieum-chain/main/download/update-manifest.json",
   "release_public_key": "1b53691ba18362c0729bfba3de94b1d1a5bb630cd132820f4f85c03944e4a53d",
-  "check_interval_secs": 21600
+  "check_interval_secs": 21600,
+  "release_pq_address": "ieum1qtpc6e7uugu8eeq974uj0dla4tszv5aflejdvdtyxgyy8ty9vv2g5wex5e3"
 }

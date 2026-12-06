@@ -10,6 +10,15 @@ pub struct ProtocolUpgrade {
 }
 
 const MAINNET_CHAIN_ID: u64 = 21_004;
+
+/// 제네시스를 바꾸지 않고 제네시스 일정 뒤에 덧붙이는 업그레이드입니다(제네시스 해시별).
+/// 새 항목은 운영 4노드가 모두 새 바이너리를 쓴 뒤의 높이로만 넣습니다.
+const POST_GENESIS_UPGRADES: &[(&str, &str, u64, u32)] = &[(
+    "4c7eded0f04919fd9b7906f8570fb58f655bd442e95ade730e0a655990fff4ee",
+    "legacy-signature-sunset-v10",
+    10,
+    10,
+)];
 /// 운영 4노드의 `config/upgrades.json`과 같아야 합니다. 새 업그레이드는 양쪽에 같은 높이로 넣습니다.
 const MAINNET_UPGRADES: &str = include_str!("../config/upgrades_mainnet.json");
 
@@ -47,6 +56,38 @@ impl UpgradeSchedule {
         let mut upgrades = upgrades.to_vec();
         upgrades.sort_by_key(|upgrade| upgrade.activation_height);
         Self { upgrades }
+    }
+
+    /// 제네시스 일정 + 이 제네시스에 덧붙인 업그레이드(제네시스 이후 높이·버전만 인정).
+    pub fn from_genesis_with_extensions(upgrades: &[ProtocolUpgrade], genesis_hash: &str) -> Self {
+        let mut schedule = Self::from_genesis(upgrades);
+        let hash = genesis_hash.trim_start_matches("0x");
+        let last_height = schedule
+            .upgrades
+            .last()
+            .map(|u| u.activation_height)
+            .unwrap_or(0);
+        let last_version = schedule
+            .upgrades
+            .last()
+            .map(|u| u.protocol_version)
+            .unwrap_or(1);
+        for (genesis, name, height, version) in POST_GENESIS_UPGRADES {
+            if genesis.eq_ignore_ascii_case(hash)
+                && *height > last_height
+                && *version > last_version
+            {
+                schedule.upgrades.push(ProtocolUpgrade {
+                    name: (*name).to_string(),
+                    activation_height: *height,
+                    protocol_version: *version,
+                });
+            }
+        }
+        schedule
+            .upgrades
+            .sort_by_key(|upgrade| upgrade.activation_height);
+        schedule
     }
 
     pub fn mainnet() -> Self {
@@ -91,6 +132,23 @@ impl UpgradeSchedule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pq_genesis_schedule_gets_built_in_v10_extension_only_for_its_hash() {
+        let genesis_upgrades = vec![ProtocolUpgrade {
+            name: "pq-genesis-v9".into(),
+            activation_height: 1,
+            protocol_version: 9,
+        }];
+        let mainnet = UpgradeSchedule::from_genesis_with_extensions(
+            &genesis_upgrades,
+            "0x4c7eded0f04919fd9b7906f8570fb58f655bd442e95ade730e0a655990fff4ee",
+        );
+        assert_eq!(mainnet.version_at(9), 9);
+        assert_eq!(mainnet.version_at(10), 10);
+        let other = UpgradeSchedule::from_genesis_with_extensions(&genesis_upgrades, "00");
+        assert_eq!(other.version_at(1_000), 9);
+    }
 
     #[test]
     fn mainnet_client_without_file_uses_built_in_schedule() {
