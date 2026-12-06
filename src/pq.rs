@@ -36,12 +36,26 @@ pub fn check_transaction_protocol(
             "양자내성(ieum1) 계정 거래는 프로토콜 v{PQ_PROTOCOL_VERSION} 활성화 높이 이전에 사용할 수 없습니다."
         ));
     }
-    if protocol >= LEGACY_SIGNATURE_SUNSET_PROTOCOL_VERSION && !tx.from.starts_with("ieum1") {
+    if protocol >= LEGACY_SIGNATURE_SUNSET_PROTOCOL_VERSION
+        && !tx.from.starts_with("ieum1")
+        && !legacy_transaction_allowed_after_sunset(tx)
+    {
         return Err(format!(
-            "프로토콜 v{LEGACY_SIGNATURE_SUNSET_PROTOCOL_VERSION}부터 secp256k1·Ed25519 서명 거래는 받지 않습니다. ieum1 계정으로 옮기세요."
+            "프로토콜 v{LEGACY_SIGNATURE_SUNSET_PROTOCOL_VERSION}부터 secp256k1·Ed25519 서명 거래는 ieum1 주소로 옮기는 송금과 EVM 계약 호출만 받습니다. ieum1 계정으로 옮기세요."
         ));
     }
     Ok(())
+}
+
+/// v10 일몰 뒤 옛 서명(0x·Ed25519)으로 허용하는 거래입니다.
+/// - ieum1 주소로 옮기는 일반 송금: 잔액·노드 보상·옛 검증자 수수료를 꺼낼 탈출 경로
+/// - EVM 계약 호출·배포: ieum1 계정의 EVM 호출이 생길 때까지 이름·상품권·안전거래 등 계약 기능 유지
+pub fn legacy_transaction_allowed_after_sunset(tx: &crate::model::Transaction) -> bool {
+    match &tx.action {
+        crate::model::TransactionAction::Transfer => tx.to.starts_with("ieum1"),
+        crate::model::TransactionAction::Evm => true,
+        _ => false,
+    }
 }
 
 /// 계정 소유 증명 서명 검증: `ieum1`은 ML-DSA, `0x`는 secp256k1.
@@ -483,6 +497,30 @@ mod bech32m {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sunset_allows_only_migration_transfers_and_evm_from_legacy_keys() {
+        use crate::model::{Transaction, TransactionAction};
+        let tx = |to: &str, action: TransactionAction| Transaction {
+            from: "0x00000000000000000000000000000000000000bb".into(),
+            to: to.into(),
+            amount: 1,
+            fee: 1,
+            nonce: 0,
+            action,
+            signature: String::new(),
+        };
+        let pq = "ieum1qxz6nwxygaagc5s0pgn9xzrvmjkmsfcg2dj82n3erlhktw28j3zswm776y6";
+        let zero = "0x00000000000000000000000000000000000000aa";
+        let v10 = LEGACY_SIGNATURE_SUNSET_PROTOCOL_VERSION;
+        assert!(check_transaction_protocol(&tx(pq, TransactionAction::Transfer), v10).is_ok());
+        assert!(check_transaction_protocol(&tx(zero, TransactionAction::Evm), v10).is_ok());
+        assert!(check_transaction_protocol(&tx(zero, TransactionAction::Transfer), v10).is_err());
+        assert!(
+            check_transaction_protocol(&tx(zero, TransactionAction::ClaimUnbonded), v10).is_err()
+        );
+        assert!(check_transaction_protocol(&tx(zero, TransactionAction::Transfer), 9).is_ok());
+    }
 
     #[test]
     fn bech32m_bip350_vectors_are_valid() {

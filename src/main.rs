@@ -881,11 +881,17 @@ async fn main() -> Result<(), String> {
     let (upgrades, upgrades_source) = if genesis.upgrades.is_empty() {
         UpgradeSchedule::load_for_chain("config/upgrades.json", genesis.chain_id)?
     } else {
-        (UpgradeSchedule::from_genesis(&genesis.upgrades), "genesis")
+        (
+            UpgradeSchedule::from_genesis_with_extensions(
+                &genesis.upgrades,
+                &genesis.genesis_hash()?,
+            ),
+            "genesis",
+        )
     };
     if upgrades_source == "genesis" {
         log_info!(
-            "[업그레이드 일정] 제네시스에 고정된 일정을 씁니다. config/upgrades.json은 무시합니다."
+            "[업그레이드 일정] 제네시스 일정(+릴리스 내장 후속 업그레이드)을 씁니다. config/upgrades.json은 무시합니다."
         );
     }
     if upgrades_source == "built-in" {
