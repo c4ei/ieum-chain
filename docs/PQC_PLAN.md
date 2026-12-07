@@ -1,7 +1,7 @@
 # IEUM Chain 양자내성암호(PQC) 전환 계획
 
 - 표준: NIST FIPS 204 (ML-DSA, 서명), FIPS 203 (ML-KEM, 키 교환)
-- 상태: **R1(v1.0.22.0)·R2(v1.0.23.0)·지갑 ieum1(wallet 1.0.4.0)·manifest PQ 서명(v1.0.25.0)·v10 선셋(높이 10, v1.0.26.0)·v11 ieum1 계약 호출(높이 20, v1.0.27.0) 완료** — 검증자 ML-DSA-65, 재단 PQ, P2P 하이브리드 키 교환. 남은 것: relay(Noise) 경로 키 교환, 바이트당 수수료, 지갑 계약 기능(이름·상품권 등)의 ieum1 전환 후 0x EVM 호출 완전 종료
+- 상태: **R1(v1.0.22.0)·R2(v1.0.23.0)·지갑 ieum1(wallet 1.0.4.0)·manifest PQ 서명(v1.0.25.0)·v10 선셋(높이 10, v1.0.26.0)·v11 ieum1 계약 호출(높이 20, v1.0.27.0)·지갑 계약 기능 ieum1 전환(wallet 1.0.6.0)·relay 경로 TLS 하이브리드(v1.0.29.0) 완료** — 검증자 ML-DSA-65, 재단 PQ, P2P 하이브리드 키 교환. 남은 것: relay의 Noise 호환 경로 제거, 바이트당 수수료, 0x EVM 호출 완전 종료
 - 릴리스 묶음
   - R1 v1.0.22.0: 서명 추상화, ML-DSA 계정·검증자 지원, PQ 주소, v9/v10 규칙(비활성), P2P X25519MLKEM768 → [`VERSION_1.0.22.0_PQC.md`](VERSION_1.0.22.0_PQC.md)
   - R2 v1.0.23.0: PQ 제네시스(잔액·nonce 이월, 검증자 ML-DSA-65, 재단 ML-DSA-44, v9 높이 1) → [`VERSION_1.0.23.0_PQ_GENESIS.md`](VERSION_1.0.23.0_PQ_GENESIS.md)
@@ -68,6 +68,7 @@ pub fn expected_lengths(scheme: SigScheme) -> (usize /*pk*/, usize /*sig*/);
 
 - libp2p-tls가 ring 제공자를 쓰므로 aws-lc-rs 제공자로 바꾸는 패치(포크)가 필요하다. 업스트림 지원 여부 먼저 확인.
 - Noise(relay)에는 ML-KEM이 없으므로 검증자 간은 relay 없이 QUIC 직결만 허용.
+- v1.0.29.0: relay 회선도 TLS 1.3(X25519MLKEM768)을 먼저 협상하고, 옛 노드와는 Noise로 내려갑니다. 옛 노드가 사라지면 Noise를 뺍니다.
 - 합의·블록 데이터는 공개 데이터라 HNDL 실익이 낮아 우선순위는 3단계 뒤로 미뤄도 된다.
 
 ### 3단계: 계정 서명 (B안)

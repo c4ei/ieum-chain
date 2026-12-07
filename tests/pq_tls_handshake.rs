@@ -80,3 +80,52 @@ fn old_x25519_only_peer_still_connects() {
         NamedGroup::X25519
     );
 }
+
+/// 릴레이 회선처럼 QUIC이 아닌 스트림 위에서도 libp2p TLS 업그레이드가 연결·인증되는지 확인합니다.
+#[tokio::test]
+async fn tls_upgrade_over_stream_transport_authenticates_peers() {
+    use futures::StreamExt;
+    use libp2p::core::transport::{DialOpts, ListenerId, MemoryTransport, PortUse, TransportEvent};
+    use libp2p::core::{Endpoint, Transport, upgrade::Version};
+
+    fn transport(
+        key: &Keypair,
+    ) -> libp2p::core::transport::Boxed<(libp2p::PeerId, libp2p::core::muxing::StreamMuxerBox)>
+    {
+        MemoryTransport::default()
+            .upgrade(Version::V1)
+            .authenticate(libp2p::tls::Config::new(key).unwrap())
+            .multiplex(libp2p::yamux::Config::default())
+            .boxed()
+    }
+    let (server_key, client_key) = (Keypair::generate_ed25519(), Keypair::generate_ed25519());
+    let mut server = transport(&server_key);
+    let mut client = transport(&client_key);
+    let addr: libp2p::Multiaddr = format!(
+        "/memory/{}",
+        rand_core::RngCore::next_u64(&mut rand_core::OsRng) | 1
+    )
+    .parse()
+    .unwrap();
+    server.listen_on(ListenerId::next(), addr.clone()).unwrap();
+    let dial = client
+        .dial(
+            addr,
+            DialOpts {
+                role: Endpoint::Dialer,
+                port_use: PortUse::New,
+            },
+        )
+        .unwrap();
+    let accept = async {
+        loop {
+            if let TransportEvent::Incoming { upgrade, .. } = server.select_next_some().await {
+                return upgrade.await.unwrap();
+            }
+        }
+    };
+    let ((seen_by_client, _), (seen_by_server, _)) =
+        futures::join!(async { dial.await.unwrap() }, accept);
+    assert_eq!(seen_by_client, server_key.public().to_peer_id());
+    assert_eq!(seen_by_server, client_key.public().to_peer_id());
+}
