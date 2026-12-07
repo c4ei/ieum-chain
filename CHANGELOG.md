@@ -1,5 +1,10 @@
 # 변경 기록
 
+## 1.0.28.0 - 2026-12-07
+
+- **`ieum_blockProductionStatus` 통계 수정.** 체크포인트 앵커 블록(높이 0·시각 0)과 시각이 거꾸로 간 간격을 빼고 계산합니다. 새 필드 `sampleIntervals`, `medianBlockTimeSeconds`, `maxIntervalSeconds`, `productionMode: "on-demand"`.
+- 합의 규칙·프로토콜 버전(11)은 바뀌지 않습니다. 노드는 순서대로 교체하면 됩니다.
+
 ## 1.0.27.0 - 2026-12-06
 
 - **v11 ieum1 계약 호출 · 선셋 빈틈 막기, 활성 높이 20.** 상세: `docs/VERSION_1.0.27.0_PQ_EVM.md`.
