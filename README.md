@@ -11,7 +11,7 @@ NIST 표준 **ML-DSA (FIPS 204)** 서명과 **ML-KEM (FIPS 203)** 키 교환으�
 | 지금 저장하고 나중에 해독 (HNDL) | X25519 키 교환 → 취약 | **X25519 + ML-KEM 하이브리드** → 둘 다 깨야 해독 |
 | 블록·주소 해시 | SHA-256 · Keccak | 그대로 유지 (그로버 공격에도 128비트 보안) |
 
-`상태: v1.0.28.0 — 0x 서명 선셋(높이 10) · ieum1 계약 호출(높이 20, v11) · 검증자 ML-DSA-65 · 재단 ML-DSA-44 · 노드 간 X25519MLKEM768 · 업데이트 ML-DSA 이중 서명 · 지갑 ieum1 계정(1.0.4.0)` · 상세 계획 → [`docs/PQC_PLAN.md`](docs/PQC_PLAN.md) · 릴리스 → [`docs/VERSION_1.0.27.0_PQ_EVM.md`](docs/VERSION_1.0.27.0_PQ_EVM.md)
+`상태: v1.0.29.0 — 0x 서명 선셋(높이 10) · ieum1 계약 호출(높이 20, v11) · 검증자 ML-DSA-65 · 재단 ML-DSA-44 · 노드 간 X25519MLKEM768 · 업데이트 ML-DSA 이중 서명 · 지갑 ieum1 계정(1.0.4.0)` · 상세 계획 → [`docs/PQC_PLAN.md`](docs/PQC_PLAN.md) · 릴리스 → [`docs/VERSION_1.0.27.0_PQ_EVM.md`](docs/VERSION_1.0.27.0_PQ_EVM.md)
 
 </div>
 

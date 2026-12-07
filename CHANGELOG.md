@@ -1,5 +1,11 @@
 # 변경 기록
 
+## 1.0.29.0 - 2026-12-07
+
+- **릴레이(NAT 회선) 경로 양자내성 키 교환.** 릴레이를 거치는 연결도 TLS 1.3 + X25519MLKEM768을 먼저 협상합니다. 1.0.28.0 이하 노드와는 기존 Noise(X25519)로 연결되므로 섞여 있어도 끊기지 않습니다.
+- 스트림 전송 위 TLS 업그레이드 연결 시험(`tests/pq_tls_handshake.rs`)을 추가했습니다.
+- 합의 규칙·프로토콜 버전(11)은 바뀌지 않습니다.
+
 ## 1.0.28.0 - 2026-12-07
 
 - **`ieum_blockProductionStatus` 통계 수정.** 체크포인트 앵커 블록(높이 0·시각 0)과 시각이 거꾸로 간 간격을 빼고 계산합니다. 새 필드 `sampleIntervals`, `medianBlockTimeSeconds`, `maxIntervalSeconds`, `productionMode: "on-demand"`.
