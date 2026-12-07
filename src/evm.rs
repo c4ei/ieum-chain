@@ -744,9 +744,13 @@ mod tests {
 
         // 제안자는 한도를 넘는 거래와 잔액이 모자란 거래를 빼고 블록을 만든다
         let broke = h.raw(None, 0, &code, 25_000_000);
-        let (selected, rejected) =
-            h.chain
-                .select_executable(1, 5, "validator-a", vec![first.clone(), second, broke]);
+        let (selected, rejected) = h.chain.select_executable(
+            1,
+            5,
+            "validator-a",
+            None,
+            vec![first.clone(), second, broke],
+        );
         assert_eq!(selected, vec![first]);
         assert_eq!(rejected.len(), 2);
     }
@@ -836,5 +840,44 @@ mod tests {
         bad.fee += 1;
         bad.signature = key.sign_hex(&bad.signing_bytes());
         assert!(h.block(vec![bad]).is_err());
+    }
+
+    #[test]
+    fn v12_pq_contract_call_pays_byte_fee_inside_signed_budget() {
+        use crate::fee_market::{FLOOR_FEE_PER_BYTE, billable_bytes};
+        use crate::pq::{PqKey, SigScheme, pq_evm_address};
+        let key = PqKey::from_seed(SigScheme::MlDsa44, [9; 32]).unwrap();
+        let owner = key.address();
+        let alias = pq_evm_address(&owner).unwrap();
+        let mut chain = Blockchain::with_chain_id(CHAIN_ID, vec![(owner.clone(), 100 * ONE)]);
+        let gas_price = 1_000_000_000u64;
+        let mut code = hex::decode(TOKEN.trim()).unwrap();
+        code.extend(word_u256(1_000 * ONE));
+        let mut tx = Transaction {
+            from: owner.clone(),
+            to: String::new(),
+            amount: 0,
+            fee: 5_000_000u128 * u128::from(gas_price),
+            nonce: 0,
+            action: TransactionAction::PqEvm {
+                data: hex::encode(code),
+                gas_limit: 5_000_000,
+                gas_price,
+            },
+            signature: String::new(),
+        };
+        tx.signature = key.sign_hex(&tx.signing_bytes());
+        let id = tx.id();
+        let byte_fee = u128::from(billable_bytes(&tx)) * FLOOR_FEE_PER_BYTE;
+        let previous = chain.blocks.last().unwrap().clone();
+        let block = Block::new(1, previous.hash, 5, "validator-a".into(), vec![tx])
+            .with_base_fee_per_byte(Some(FLOOR_FEE_PER_BYTE));
+        chain.apply_block(block).unwrap();
+        let receipt = chain.evm_receipt(&id).cloned().unwrap();
+        assert!(receipt.status, "배포 실패: {}", receipt.output);
+        let gas_fee = u128::from(receipt.gas_used) * u128::from(gas_price);
+        assert_eq!(chain.balance_of(&owner), 100 * ONE - gas_fee - byte_fee);
+        assert_eq!(chain.balance_of(&alias), 0);
+        assert!(gas_fee + byte_fee <= 5_000_000u128 * u128::from(gas_price));
     }
 }

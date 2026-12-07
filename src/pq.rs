@@ -19,6 +19,8 @@ pub const LEGACY_SIGNATURE_SUNSET_PROTOCOL_VERSION: u32 = 10;
 /// 이 버전부터 ieum1 계정이 계약을 배포·호출하고(`PqEvm`), 옛 서명의 EVM 거래는
 /// 계약 배포와 코드가 있는 주소 호출만 받는다(calldata를 붙인 0x→0x 송금 차단).
 pub const PQ_EVM_PROTOCOL_VERSION: u32 = 11;
+/// 이 버전부터 옛 서명(0x)의 EVM 거래를 모두 거부합니다. 0x 계정은 ieum1으로 옮기는 송금만 남습니다.
+pub const LEGACY_EVM_END_PROTOCOL_VERSION: u32 = crate::fee_market::FEE_MARKET_PROTOCOL_VERSION;
 const EVM_ALIAS_DOMAIN: &[u8] = b"IEUM-PQ-EVM-V1";
 
 /// 보내는 주소·받는 주소·거래 동작 중 하나라도 PQ 주소를 쓰는지.
@@ -50,6 +52,14 @@ pub fn check_transaction_protocol(
             return Err("PqEvm 거래는 ieum1 계정만 보낼 수 있습니다.".into());
         }
     }
+    if protocol >= LEGACY_EVM_END_PROTOCOL_VERSION
+        && !tx.from.starts_with("ieum1")
+        && matches!(tx.action, crate::model::TransactionAction::Evm)
+    {
+        return Err(format!(
+            "프로토콜 v{LEGACY_EVM_END_PROTOCOL_VERSION}부터 옛 서명(0x) 계약 호출은 받지 않습니다. 0x 잔액을 ieum1으로 옮긴 뒤 ieum1 계정으로 계약을 쓰세요."
+        ));
+    }
     if protocol >= LEGACY_SIGNATURE_SUNSET_PROTOCOL_VERSION
         && !tx.from.starts_with("ieum1")
         && !legacy_transaction_allowed_after_sunset(tx)
@@ -70,6 +80,14 @@ pub fn check_transaction_protocol_with_state(
     evm: &crate::evm::EvmState,
 ) -> Result<(), String> {
     check_transaction_protocol(tx, protocol)?;
+    if protocol >= LEGACY_EVM_END_PROTOCOL_VERSION
+        && !tx.from.starts_with("ieum1")
+        && crate::evm::is_evm_transaction(tx, evm)
+    {
+        return Err(format!(
+            "프로토콜 v{LEGACY_EVM_END_PROTOCOL_VERSION}부터 옛 서명(0x) 거래로 계약을 부를 수 없습니다."
+        ));
+    }
     if protocol >= PQ_EVM_PROTOCOL_VERSION
         && !tx.from.starts_with("ieum1")
         && matches!(tx.action, crate::model::TransactionAction::Evm)
@@ -571,6 +589,10 @@ mod tests {
             check_transaction_protocol(&tx(zero, TransactionAction::ClaimUnbonded), v10).is_err()
         );
         assert!(check_transaction_protocol(&tx(zero, TransactionAction::Transfer), 9).is_ok());
+        let v12 = LEGACY_EVM_END_PROTOCOL_VERSION;
+        assert!(check_transaction_protocol(&tx(zero, TransactionAction::Evm), v12).is_err());
+        assert!(check_transaction_protocol(&tx(zero, TransactionAction::Evm), v12 - 1).is_ok());
+        assert!(check_transaction_protocol(&tx(pq, TransactionAction::Transfer), v12).is_ok());
     }
 
     #[test]

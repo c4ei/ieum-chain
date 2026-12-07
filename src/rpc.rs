@@ -1597,6 +1597,50 @@ fn dispatch(
             stats["height"] = json!(state.chain.tip_height());
             Ok(stats)
         }
+        "ieum_feeQuote" => {
+            // params: [{ "address"?: 보내는 주소, "bytes"?: 과금 바이트 }]
+            let state = read_state(state)?;
+            let query = params.first().cloned().unwrap_or(Value::Null);
+            let next_height = state.chain.tip_height().saturating_add(1);
+            let protocol = state.upgrade_schedule.version_at(next_height);
+            let active = protocol >= crate::fee_market::FEE_MARKET_PROTOCOL_VERSION;
+            let activation_height = state
+                .upgrade_schedule
+                .activation_height_of(crate::fee_market::FEE_MARKET_PROTOCOL_VERSION);
+            let rate = state.chain.next_base_fee_per_byte(unix_now());
+            let address = query
+                .get("address")
+                .and_then(Value::as_str)
+                .map(normalize_address);
+            let discount = address
+                .as_deref()
+                .map(|address| crate::fee_market::discount_bps(state.chain.staking(), address))
+                .unwrap_or(0);
+            let bytes = query.get("bytes").and_then(Value::as_u64);
+            let quote = |bytes: u64| crate::fee_market::fee_for(bytes, rate, discount).to_string();
+            let ml_dsa44 = crate::fee_market::BASE_BILLABLE_BYTES + 2 * (1_312 + 2_420);
+            let ml_dsa65 = crate::fee_market::BASE_BILLABLE_BYTES + 2 * (1_952 + 3_309);
+            Ok(json!({
+                "active": active,
+                "protocolVersion": protocol,
+                "activationHeight": activation_height,
+                "nextHeight": next_height,
+                "baseFeePerByte": rate.to_string(),
+                "floorFeePerByte": crate::fee_market::FLOOR_FEE_PER_BYTE.to_string(),
+                "maxFeePerByte": crate::fee_market::MAX_FEE_PER_BYTE.to_string(),
+                "discountBps": discount,
+                "billableBaseBytes": crate::fee_market::BASE_BILLABLE_BYTES,
+                "maxBlockBytes": crate::fee_market::MAX_BLOCK_BILLABLE_BYTES,
+                "targetBlockBytes": crate::fee_market::TARGET_BLOCK_BILLABLE_BYTES,
+                "bytes": bytes,
+                "fee": bytes.map(quote),
+                "examples": {
+                    "mlDsa44Transfer": { "bytes": ml_dsa44, "fee": quote(ml_dsa44) },
+                    "mlDsa65Transfer": { "bytes": ml_dsa65, "fee": quote(ml_dsa65) }
+                },
+                "rule": "fee >= ceil(bytes × baseFeePerByte × (10000 - discountBps) / 10000), bytes = 200 + len(signature) + len(PqEvm data hex). PqEvm: gasLimit × gasPrice >= byteFee + 21000 × gasPrice"
+            }))
+        }
         "txpool_status" => {
             let state = read_state(state)?;
             Ok(json!({
@@ -2266,6 +2310,39 @@ fn block_json(block: &Block, full_transactions: bool, chain_id: u64) -> Value {
     })
 }
 
+/// v12 바이트당 수수료를 제출 단계에서 확인합니다. 블록에서는 그때의 요금으로 다시 확인합니다.
+fn submission_fee_policy(
+    state: &RpcState,
+    transaction: &Transaction,
+    now: u64,
+) -> Result<(), (i64, String)> {
+    let rate = state.chain.next_base_fee_per_byte(now);
+    let staking = state.chain.staking();
+    if let crate::model::TransactionAction::PqEvm {
+        gas_limit,
+        gas_price,
+        ..
+    } = &transaction.action
+    {
+        let byte_fee = crate::fee_market::minimum_fee(transaction, rate, staking);
+        let budget = u128::from(*gas_limit).saturating_mul(u128::from(*gas_price));
+        let needed = byte_fee.saturating_add(21_000u128.saturating_mul(u128::from(*gas_price)));
+        if *gas_price == 0 || budget < needed {
+            return Err((
+                -32000,
+                format!(
+                    "{}: gasLimit × gasPrice({budget})가 바이트 요금 {byte_fee} + 기본 가스 21,000 × gasPrice보다 작습니다. ieum_feeQuote로 다시 계산하세요.",
+                    crate::fee_market::BELOW_CURRENT_RATE
+                ),
+            ));
+        }
+        return Ok(());
+    }
+    crate::fee_market::check_fee(transaction, transaction.fee, rate, staking)
+        .map(|_| ())
+        .map_err(|message| (-32000, message))
+}
+
 /// 동결 계정과 v6 이전 웹 적립 거래를 제출 단계에서 바로 거절해 이유를 알려 줍니다.
 fn submission_policy(state: &RpcState, transaction: &Transaction) -> Result<(), (i64, String)> {
     crate::pq::check_transaction_protocol_with_state(
@@ -2277,6 +2354,13 @@ fn submission_policy(state: &RpcState, transaction: &Transaction) -> Result<(), 
     )
     .map_err(|message| (-32000, message))?;
     let now = unix_now();
+    if state
+        .upgrade_schedule
+        .version_at(state.chain.tip_height().saturating_add(1))
+        >= crate::fee_market::FEE_MARKET_PROTOCOL_VERSION
+    {
+        submission_fee_policy(state, transaction, now)?;
+    }
     if state
         .chain
         .staking()
@@ -2773,6 +2857,7 @@ mod tests {
             producer: "test".into(),
             transactions: vec![],
             system_events: vec![],
+            base_fee_per_byte: None,
             hash: String::new(),
         };
         let anchor = block(5, 0);

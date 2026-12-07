@@ -26,6 +26,12 @@ const POST_GENESIS_UPGRADES: &[(&str, &str, u64, u32)] = &[
         20,
         11,
     ),
+    (
+        "4c7eded0f04919fd9b7906f8570fb58f655bd442e95ade730e0a655990fff4ee",
+        "fee-market-legacy-evm-end-v12",
+        100,
+        12,
+    ),
 ];
 /// 운영 4노드의 `config/upgrades.json`과 같아야 합니다. 새 업그레이드는 양쪽에 같은 높이로 넣습니다.
 const MAINNET_UPGRADES: &str = include_str!("../config/upgrades_mainnet.json");
@@ -117,6 +123,15 @@ impl UpgradeSchedule {
         Ok(schedule)
     }
 
+    /// 이 프로토콜 버전이 처음 켜지는 높이입니다. 일정에 없으면 None입니다.
+    pub fn activation_height_of(&self, version: u32) -> Option<u64> {
+        self.upgrades
+            .iter()
+            .filter(|upgrade| upgrade.protocol_version >= version)
+            .map(|upgrade| upgrade.activation_height)
+            .min()
+    }
+
     pub fn version_at(&self, height: u64) -> u32 {
         self.upgrades
             .iter()
@@ -156,6 +171,9 @@ mod tests {
         assert_eq!(mainnet.version_at(10), 10);
         assert_eq!(mainnet.version_at(19), 10);
         assert_eq!(mainnet.version_at(20), 11);
+        assert_eq!(mainnet.version_at(99), 11);
+        assert_eq!(mainnet.version_at(100), 12);
+        assert_eq!(mainnet.activation_height_of(12), Some(100));
         let other = UpgradeSchedule::from_genesis_with_extensions(&genesis_upgrades, "00");
         assert_eq!(other.version_at(1_000), 9);
     }

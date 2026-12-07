@@ -30,7 +30,7 @@ const DEFAULT_BOOTSTRAP_PEERS: [&str; 4] = [
 ];
 const SERVER_INSTANCE_PORT: u16 = 49_889;
 const CLIENT_INSTANCE_PORT: u16 = 49_890;
-const SUPPORTED_PROTOCOL_VERSION: u32 = 11;
+const SUPPORTED_PROTOCOL_VERSION: u32 = 12;
 
 #[derive(Clone, Debug)]
 struct ServiceObservation {
@@ -226,8 +226,8 @@ enum RewardCommand {
         /// 사람이 읽는 IEUM 단위(예: 1 또는 0.25)
         #[arg(long)]
         amount: String,
-        /// 사람이 읽는 IEUM 단위. 기본 0.000001 IEUM
-        #[arg(long, default_value = "0.000001")]
+        /// 사람이 읽는 IEUM 단위. 기본 0.0001 IEUM(v12 바이트당 수수료 여유분)
+        #[arg(long, default_value = "0.0001")]
         fee: String,
         #[arg(long, default_value = "data/keys/node_wallet.keystore")]
         keystore: PathBuf,
@@ -283,7 +283,7 @@ enum AccountCommand {
         to: String,
         #[arg(long)]
         amount: String,
-        #[arg(long, default_value = "0.000001")]
+        #[arg(long, default_value = "0.0001")]
         fee: String,
         #[arg(long, default_value = "data/keystore")]
         keystore_dir: PathBuf,
@@ -362,7 +362,7 @@ enum ValidatorKeyCommand {
         /// IEUM 금액 또는 잔액 전체에서 수수료를 뺀 `all`
         #[arg(long, default_value = "all")]
         amount: String,
-        #[arg(long, default_value = "0.000001")]
+        #[arg(long, default_value = "0.0001")]
         fee: String,
         #[arg(long, default_value = "data/keys/consensus_signing.key")]
         key: PathBuf,
@@ -1632,17 +1632,23 @@ async fn main() -> Result<(), String> {
                                 && (storage_active || !tx.action.is_storage())
                                 && ieum_chain::pq::check_transaction_protocol_with_state(tx, next_protocol, consensus.chain.evm()).is_ok()
                         });
+                        let base_fee_per_byte = (next_protocol
+                            >= ieum_chain::fee_market::FEE_MARKET_PROTOCOL_VERSION)
+                            .then(|| consensus.chain.next_base_fee_per_byte(timestamp));
                         // 실제로 적용해 보고 실패하는 거래는 빼서, 확정 뒤 적용 실패로 체인이 멈추지 않게 합니다.
                         let (pending, rejected) = consensus.chain.select_executable(
                             next_height,
                             timestamp,
                             &local_validator_address,
+                            base_fee_per_byte,
                             allowed,
                         );
                         let mut deferred = too_early;
                         for (transaction, reason) in rejected {
                             if transaction.nonce > consensus.chain.next_nonce(&transaction.from)
                                 || reason.contains("가스 한도")
+                                || reason.contains("다음 블록으로")
+                                || reason.contains(ieum_chain::fee_market::BELOW_CURRENT_RATE)
                             {
                                 deferred.push(transaction);
                             } else {
@@ -1665,7 +1671,8 @@ async fn main() -> Result<(), String> {
                             local_validator_address.clone(),
                             pending.clone(),
                         )
-                        .with_system_events(due_events);
+                        .with_system_events(due_events)
+                        .with_base_fee_per_byte(base_fee_per_byte);
                         match consensus.make_proposal(block) {
                             Ok(proposal) => {
                                 next_block_at = std::time::Instant::now() + block_interval;

@@ -148,6 +148,29 @@ impl TransactionAction {
 
 /// JSON 구현의 128비트 숫자 지원 여부와 무관한 고정 표현입니다.
 /// 새 데이터는 십진 문자열로 쓰고, 기존 원장/P2P JSON의 숫자도 계속 읽습니다.
+pub(crate) mod optional_decimal_u128 {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S>(value: &Option<u128>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        match value {
+            Some(value) => serializer.serialize_str(&value.to_string()),
+            None => serializer.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Option<u128>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Wrapped(#[serde(with = "super::decimal_u128")] u128);
+        Ok(Option::<Wrapped>::deserialize(deserializer)?.map(|Wrapped(value)| value))
+    }
+}
+
 pub(crate) mod decimal_u128 {
     use serde::de::{self, Visitor};
     use serde::{Deserializer, Serializer};
@@ -244,6 +267,13 @@ pub struct Block {
     /// 합의된 시각에 실행하는 시스템 이벤트입니다. 기존 블록 호환을 위해 기본값은 빈 목록입니다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub system_events: Vec<ScheduledEvent>,
+    /// 프로토콜 v12부터 이 블록 거래에 적용하는 바이트당 기본 요금(wei). 이전 블록은 없습니다.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "optional_decimal_u128"
+    )]
+    pub base_fee_per_byte: Option<u128>,
     pub hash: String,
 }
 
@@ -262,6 +292,7 @@ impl Block {
             producer: "genesis".into(),
             transactions: vec![],
             system_events: vec![],
+            base_fee_per_byte: None,
             hash: String::new(),
         };
         block.hash = block.calculate_hash();
@@ -282,6 +313,7 @@ impl Block {
             producer,
             transactions,
             system_events: vec![],
+            base_fee_per_byte: None,
             hash: String::new(),
         };
         block.hash = block.calculate_hash();
@@ -303,7 +335,18 @@ impl Block {
             hasher.update(event.id.as_bytes());
             hasher.update(event.consensus_bytes());
         }
+        // v12 이전 블록은 요금 필드가 없으므로 해시가 그대로입니다.
+        if let Some(rate) = self.base_fee_per_byte {
+            hasher.update(b"base-fee-per-byte:");
+            hasher.update(rate.to_be_bytes());
+        }
         hex::encode(hasher.finalize())
+    }
+
+    pub fn with_base_fee_per_byte(mut self, rate: Option<u128>) -> Self {
+        self.base_fee_per_byte = rate;
+        self.hash = self.calculate_hash();
+        self
     }
 
     pub fn with_system_events(mut self, events: Vec<ScheduledEvent>) -> Self {

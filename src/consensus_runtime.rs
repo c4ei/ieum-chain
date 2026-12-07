@@ -940,6 +940,13 @@ impl ConsensusRuntime {
         for tx in &block.transactions {
             crate::pq::check_transaction_protocol_with_state(tx, protocol, self.chain.evm())?;
         }
+        let fee_market = protocol >= crate::fee_market::FEE_MARKET_PROTOCOL_VERSION;
+        if fee_market != block.base_fee_per_byte.is_some() {
+            return Err(format!(
+                "바이트당 기본 요금은 프로토콜 v{}부터 블록에 넣어야 하고, 그 전에는 넣을 수 없습니다.",
+                crate::fee_market::FEE_MARKET_PROTOCOL_VERSION
+            ));
+        }
         if protocol < crate::evm::EVM_PROTOCOL_VERSION
             && block
                 .transactions
