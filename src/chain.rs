@@ -119,6 +119,7 @@ impl Blockchain {
             producer: "checkpoint".into(),
             transactions: vec![],
             system_events: vec![],
+            base_fee_per_byte: None,
             hash: block_hash.trim_start_matches("0x").to_string(),
         };
         Ok(Self {
@@ -159,6 +160,14 @@ impl Blockchain {
         chain.staking = staking;
         validate_supply_cap(&chain.balances, &chain.staking)?;
         Ok(chain)
+    }
+
+    /// 다음 블록(이 시각)에 적용할 바이트당 기본 요금입니다. v12 활성 여부는 호출자가 판단합니다.
+    pub fn next_base_fee_per_byte(&self, timestamp: u64) -> u128 {
+        crate::fee_market::next_base_fee(
+            crate::fee_market::load_state(&self.executed_events),
+            timestamp,
+        )
     }
 
     pub fn balance_of(&self, address: &str) -> u128 {
@@ -278,6 +287,7 @@ impl Blockchain {
         let mut staking = self.staking.clone();
         let mut evm = self.evm.clone();
         let mut receipts = HashMap::new();
+        check_fee_header(&self.executed_events, &block)?;
         apply_transactions(
             self.chain_id,
             &block,
@@ -295,6 +305,7 @@ impl Blockchain {
             &mut executed_events,
             &mut staking,
         )?;
+        record_fee_state(&mut executed_events, &block);
         validate_supply_cap(&balances, &staking)?;
         self.blocks.push(block);
         self.balances = balances;
@@ -313,6 +324,7 @@ impl Blockchain {
         let mut staking = self.staking.clone();
         let mut evm = self.evm.clone();
         let mut receipts = HashMap::new();
+        check_fee_header(&self.executed_events, block)?;
         apply_transactions(
             self.chain_id,
             block,
@@ -340,6 +352,7 @@ impl Blockchain {
         height: u64,
         timestamp: u64,
         producer: &str,
+        base_fee_per_byte: Option<u128>,
         candidates: Vec<Transaction>,
     ) -> (Vec<Transaction>, Vec<(Transaction, String)>) {
         let mut balances = self.balances.clone();
@@ -349,10 +362,18 @@ impl Blockchain {
         let mut selected = Vec::new();
         let mut rejected = Vec::new();
         let mut gas = 0u64;
+        let mut bytes = 0u64;
         for transaction in candidates {
             let tx_gas = crate::evm::block_gas(std::slice::from_ref(&transaction)).unwrap_or(0);
             if gas.saturating_add(tx_gas) > crate::evm::BLOCK_GAS_LIMIT {
                 rejected.push((transaction, "블록 가스 한도 초과(다음 블록으로)".into()));
+                continue;
+            }
+            let tx_bytes = crate::fee_market::billable_bytes(&transaction);
+            if base_fee_per_byte.is_some()
+                && bytes.saturating_add(tx_bytes) > crate::fee_market::MAX_BLOCK_BILLABLE_BYTES
+            {
+                rejected.push((transaction, "블록 바이트 한도 초과(다음 블록으로)".into()));
                 continue;
             }
             let probe = Block {
@@ -362,6 +383,7 @@ impl Blockchain {
                 producer: producer.to_string(),
                 transactions: vec![transaction.clone()],
                 system_events: vec![],
+                base_fee_per_byte,
                 hash: String::new(),
             };
             let (mut b, mut n, mut s, mut e) = (
@@ -383,6 +405,7 @@ impl Blockchain {
                 Ok(()) => {
                     (balances, nonces, staking, evm) = (b, n, s, e);
                     gas += tx_gas;
+                    bytes += tx_bytes;
                     selected.push(transaction);
                 }
                 Err(error) => rejected.push((transaction, error)),
@@ -419,6 +442,7 @@ impl Blockchain {
                 if block.height != previous.height + 1 || block.previous_hash != previous.hash {
                     return Err(format!("{index}번 블록 연결이 끊어졌습니다."));
                 }
+                check_fee_header(&executed_events, block)?;
                 apply_transactions(
                     self.chain_id,
                     block,
@@ -435,6 +459,7 @@ impl Blockchain {
                     &mut executed_events,
                     &mut staking,
                 )?;
+                record_fee_state(&mut executed_events, block);
             }
         }
         validate_supply_cap(&balances, &staking)?;
@@ -739,6 +764,68 @@ fn transfer_from_foundation(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// 블록의 바이트당 기본 요금이 직전 상태로 계산한 값과 같은지 확인합니다.
+/// v12 블록이 한 번 나오면 그 뒤 블록도 요금 필드가 있어야 합니다.
+fn check_fee_header(events: &HashSet<String>, block: &Block) -> Result<(), String> {
+    let previous = crate::fee_market::load_state(events);
+    match (block.base_fee_per_byte, previous) {
+        (None, None) => Ok(()),
+        (None, Some(_)) => {
+            Err("프로토콜 v12 이후 블록에는 바이트당 기본 요금이 있어야 합니다.".into())
+        }
+        (Some(rate), previous) => {
+            let expected = crate::fee_market::next_base_fee(previous, block.timestamp);
+            if rate == expected {
+                Ok(())
+            } else {
+                Err(format!(
+                    "블록 바이트당 기본 요금이 다릅니다(기대 {expected}, 블록 {rate})."
+                ))
+            }
+        }
+    }
+}
+
+fn record_fee_state(events: &mut HashSet<String>, block: &Block) {
+    if let Some(rate) = block.base_fee_per_byte {
+        crate::fee_market::store_state(
+            events,
+            crate::fee_market::FeeState {
+                base_fee_per_byte: rate,
+                block_bytes: crate::fee_market::block_billable_bytes(&block.transactions),
+                timestamp: block.timestamp,
+            },
+        );
+    }
+}
+
+/// ieum1 계정 잔액에서 먼저, 모자라면 계약용 별칭 주소 잔액에서 바이트 요금을 뗍니다.
+fn pay_byte_fee(
+    balances: &mut HashMap<Address, u128>,
+    owner: &str,
+    alias: String,
+    amount: u128,
+) -> Result<(), String> {
+    let owner_balance = balances.get(owner).copied().unwrap_or(0);
+    let from_owner = owner_balance.min(amount);
+    let rest = amount - from_owner;
+    let alias_balance = if alias == owner {
+        0
+    } else {
+        balances.get(&alias).copied().unwrap_or(0)
+    };
+    if alias_balance < rest {
+        return Err("잔액이 바이트 요금보다 적습니다.".into());
+    }
+    if from_owner > 0 {
+        balances.insert(owner.to_string(), owner_balance - from_owner);
+    }
+    if rest > 0 {
+        balances.insert(alias, alias_balance - rest);
+    }
+    Ok(())
+}
+
 fn apply_transactions(
     chain_id: u64,
     block: &Block,
@@ -751,6 +838,13 @@ fn apply_transactions(
     let producer = block.producer.as_str();
     let block_timestamp = block.timestamp;
     let mut block_gas = 0u64;
+    let base_fee_per_byte = block.base_fee_per_byte;
+    if base_fee_per_byte.is_some()
+        && crate::fee_market::block_billable_bytes(&block.transactions)
+            > crate::fee_market::MAX_BLOCK_BILLABLE_BYTES
+    {
+        return Err("블록 바이트 한도(1 MiB)를 넘었습니다.".into());
+    }
     // 블록 하나를 원자적으로 처리하기 위해 복제된 상태에 먼저 적용합니다.
     // 하나라도 실패하면 호출자가 원래 balances/nonces를 그대로 유지합니다.
     for (index, tx) in block.transactions.iter().enumerate() {
@@ -798,9 +892,42 @@ fn apply_transactions(
                 tx.nonce
             ));
         }
+        // v12: 옛 서명 계약 호출은 끝났고, 다른 거래는 바이트당 수수료 하한을 넘어야 합니다.
+        let byte_fee = match base_fee_per_byte {
+            Some(_) if is_evm && !matches!(tx.action, TransactionAction::PqEvm { .. }) => {
+                return Err("프로토콜 v12부터 옛 서명(0x) 계약 호출은 받지 않습니다. ieum1 계정으로 옮기세요.".into());
+            }
+            Some(rate) if is_evm => crate::fee_market::minimum_fee(tx, rate, staking),
+            Some(rate) => {
+                crate::fee_market::check_fee(tx, tx.fee, rate, staking)?;
+                0
+            }
+            None => 0,
+        };
         if is_evm {
-            let call =
+            let mut call =
                 crate::raw_transaction::evm_call(tx)?.ok_or("EVM 거래 내용을 읽지 못했습니다.")?;
+            if byte_fee > 0 {
+                // 서명한 최대 비용(gasLimit × gasPrice) 안에서 바이트 요금만큼 가스를 떼어 둡니다.
+                let reserved = (call.gas_price > 0)
+                    .then(|| byte_fee.div_ceil(call.gas_price))
+                    .and_then(|gas| u64::try_from(gas).ok())
+                    .and_then(|gas| call.gas_limit.checked_sub(gas))
+                    .filter(|left| *left >= 21_000)
+                    .ok_or_else(|| {
+                        format!(
+                            "{}: gasLimit × gasPrice가 바이트 요금({byte_fee} wei) + 기본 가스 21,000보다 작습니다.",
+                            crate::fee_market::BELOW_CURRENT_RATE
+                        )
+                    })?;
+                call.gas_limit = reserved;
+                pay_byte_fee(
+                    balances,
+                    &tx.from,
+                    crate::evm::address_key(call.caller),
+                    byte_fee,
+                )?;
+            }
             block_gas = block_gas
                 .checked_add(call.gas_limit)
                 .filter(|gas| *gas <= crate::evm::BLOCK_GAS_LIMIT)
@@ -819,6 +946,9 @@ fn apply_transactions(
             receipt.height = block.height;
             receipt.index = index;
             receipts.insert(tx.id(), receipt);
+            let fee = fee
+                .checked_add(byte_fee)
+                .ok_or("수수료 합계가 너무 큽니다.")?;
             distribute_fee(balances, producer, fee)?;
             nonces.insert(tx.from.clone(), expected_nonce + 1);
             continue;
@@ -1575,5 +1705,164 @@ mod accrual_tests {
         let send = hacker.sign_transfer(ADDRESS.into(), IEUM, 0, 0);
         apply(&mut chain, late, vec![send], vec![]).unwrap();
         assert_eq!(chain.balance_of(ADDRESS), IEUM);
+    }
+}
+
+#[cfg(test)]
+mod fee_market_tests {
+    use super::*;
+    use crate::fee_market::{
+        FLOOR_FEE_PER_BYTE, MAX_BLOCK_BILLABLE_BYTES, billable_bytes, next_base_fee,
+    };
+    use crate::wallet::Wallet;
+
+    const IEUM: u128 = 10u128.pow(18);
+
+    fn setup() -> (Blockchain, Wallet) {
+        let sender = Wallet::from_seed([41; 32]);
+        (Blockchain::new(vec![(sender.address(), 10 * IEUM)]), sender)
+    }
+
+    fn block(
+        chain: &Blockchain,
+        timestamp: u64,
+        rate: Option<u128>,
+        txs: Vec<Transaction>,
+    ) -> Block {
+        let previous = chain.blocks.last().unwrap();
+        Block::new(
+            previous.height + 1,
+            previous.hash.clone(),
+            timestamp,
+            "p".into(),
+            txs,
+        )
+        .with_base_fee_per_byte(rate)
+    }
+
+    fn transfer(sender: &Wallet, nonce: u64, fee: u128) -> Transaction {
+        sender.sign_transfer(
+            "0x00000000000000000000000000000000000000b1".into(),
+            1,
+            fee,
+            nonce,
+        )
+    }
+
+    fn needed(sender: &Wallet) -> u128 {
+        u128::from(billable_bytes(&transfer(sender, 0, 0))) * FLOOR_FEE_PER_BYTE
+    }
+
+    #[test]
+    fn v12_block_rejects_fee_below_byte_minimum_and_accepts_enough() {
+        let (mut chain, sender) = setup();
+        let low = block(
+            &chain,
+            5,
+            Some(FLOOR_FEE_PER_BYTE),
+            vec![transfer(&sender, 0, 21_000)],
+        );
+        let error = chain.check_block(&low).unwrap_err();
+        assert!(
+            error.contains(crate::fee_market::BELOW_FLOOR_RATE),
+            "{error}"
+        );
+        let ok = block(
+            &chain,
+            5,
+            Some(FLOOR_FEE_PER_BYTE),
+            vec![transfer(&sender, 0, needed(&sender))],
+        );
+        chain.apply_block(ok).unwrap();
+        assert!(crate::fee_market::load_state(chain.executed_events()).is_some());
+    }
+
+    #[test]
+    fn rate_header_must_match_state_and_cannot_be_dropped() {
+        let (mut chain, sender) = setup();
+        let wrong = block(
+            &chain,
+            5,
+            Some(FLOOR_FEE_PER_BYTE + 1),
+            vec![transfer(&sender, 0, IEUM)],
+        );
+        assert!(
+            chain
+                .check_block(&wrong)
+                .unwrap_err()
+                .contains("기본 요금이 다릅니다")
+        );
+        chain
+            .apply_block(block(
+                &chain,
+                5,
+                Some(FLOOR_FEE_PER_BYTE),
+                vec![transfer(&sender, 0, IEUM)],
+            ))
+            .unwrap();
+        let dropped = block(&chain, 10, None, vec![transfer(&sender, 1, IEUM)]);
+        assert!(chain.check_block(&dropped).is_err());
+        let expected = chain.next_base_fee_per_byte(10);
+        assert_eq!(
+            expected,
+            next_base_fee(crate::fee_market::load_state(chain.executed_events()), 10)
+        );
+        chain
+            .apply_block(block(
+                &chain,
+                10,
+                Some(expected),
+                vec![transfer(&sender, 1, IEUM)],
+            ))
+            .unwrap();
+    }
+
+    #[test]
+    fn fee_state_survives_replay_and_pre_v12_blocks_are_unchanged() {
+        let (mut chain, sender) = setup();
+        chain
+            .apply_block(block(&chain, 5, None, vec![transfer(&sender, 0, 21_000)]))
+            .unwrap();
+        assert!(crate::fee_market::load_state(chain.executed_events()).is_none());
+        chain
+            .apply_block(block(
+                &chain,
+                9,
+                Some(FLOOR_FEE_PER_BYTE),
+                vec![transfer(&sender, 1, IEUM)],
+            ))
+            .unwrap();
+        let state_hash = chain.state_hash();
+        let mut replay = chain.clone();
+        replay.verify_and_rebuild().unwrap();
+        assert_eq!(replay.state_hash(), state_hash);
+    }
+
+    #[test]
+    fn selection_defers_transactions_over_block_byte_limit() {
+        let first = Wallet::from_seed([0; 32]);
+        let per_tx = billable_bytes(&transfer(&first, 0, 0));
+        let fit = MAX_BLOCK_BILLABLE_BYTES / per_tx;
+        let wallets: Vec<_> = (0..fit + 3)
+            .map(|index| {
+                let mut seed = [0u8; 32];
+                seed[..8].copy_from_slice(&index.to_be_bytes());
+                Wallet::from_seed(seed)
+            })
+            .collect();
+        let chain = Blockchain::new(wallets.iter().map(|w| (w.address(), IEUM)).collect());
+        let txs: Vec<_> = wallets
+            .iter()
+            .map(|w| transfer(w, 0, IEUM / 1_000))
+            .collect();
+        let (selected, rejected) =
+            chain.select_executable(1, 5, "p", Some(FLOOR_FEE_PER_BYTE), txs);
+        assert_eq!(selected.len() as u64, fit);
+        assert_eq!(rejected.len(), 3);
+        assert!(
+            rejected
+                .iter()
+                .all(|(_, reason)| reason.contains("다음 블록으로"))
+        );
     }
 }

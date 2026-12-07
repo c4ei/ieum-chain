@@ -11,6 +11,7 @@ pub mod consensus_wal;
 pub mod embedded_db;
 pub mod evidence_store;
 pub mod evm;
+pub mod fee_market;
 pub mod finality_store;
 pub mod genesis;
 pub mod holder_rewards;

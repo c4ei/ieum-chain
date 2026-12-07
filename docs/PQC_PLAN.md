@@ -1,7 +1,7 @@
 # IEUM Chain 양자내성암호(PQC) 전환 계획
 
 - 표준: NIST FIPS 204 (ML-DSA, 서명), FIPS 203 (ML-KEM, 키 교환)
-- 상태: **R1(v1.0.22.0)·R2(v1.0.23.0)·지갑 ieum1(wallet 1.0.4.0)·manifest PQ 서명(v1.0.25.0)·v10 선셋(높이 10, v1.0.26.0)·v11 ieum1 계약 호출(높이 20, v1.0.27.0)·지갑 계약 기능 ieum1 전환(wallet 1.0.6.0)·relay 경로 TLS 하이브리드(v1.0.29.0) 완료** — 검증자 ML-DSA-65, 재단 PQ, P2P 하이브리드 키 교환. 남은 것: relay의 Noise 호환 경로 제거, 바이트당 수수료, 0x EVM 호출 완전 종료
+- 상태: **R1(v1.0.22.0)·R2(v1.0.23.0)·지갑 ieum1(wallet 1.0.4.0)·manifest PQ 서명(v1.0.25.0)·v10 선셋(높이 10, v1.0.26.0)·v11 ieum1 계약 호출(높이 20, v1.0.27.0)·지갑 계약 기능 ieum1 전환(wallet 1.0.6.0)·relay 경로 TLS 하이브리드(v1.0.29.0)·바이트당 가변 수수료와 0x EVM 종료(높이 100, v1.0.30.0) 완료** — 검증자 ML-DSA-65, 재단 PQ, P2P 하이브리드 키 교환. 남은 것: relay의 Noise 호환 경로 제거
 - 릴리스 묶음
   - R1 v1.0.22.0: 서명 추상화, ML-DSA 계정·검증자 지원, PQ 주소, v9/v10 규칙(비활성), P2P X25519MLKEM768 → [`VERSION_1.0.22.0_PQC.md`](VERSION_1.0.22.0_PQC.md)
   - R2 v1.0.23.0: PQ 제네시스(잔액·nonce 이월, 검증자 ML-DSA-65, 재단 ML-DSA-44, v9 높이 1) → [`VERSION_1.0.23.0_PQ_GENESIS.md`](VERSION_1.0.23.0_PQ_GENESIS.md)
@@ -77,7 +77,7 @@ pub fn expected_lengths(scheme: SigScheme) -> (usize /*pk*/, usize /*sig*/);
 - 키 이관 거래 `KeyMigration { from_secp, to_pq, sig_secp, sig_pq }` — 두 키 모두 서명.
 - 선셋: 높이 X부터 secp256k1 신규 거래 거부(이관 거래만 허용).
 - 노드 보상 지갑·`NodeRewardRegistration`도 같은 방식으로 전환.
-- 바이트당 수수료 도입 (PQ 거래는 약 25~30배 큼).
+- 바이트당 수수료 도입 (PQ 거래는 약 25~30배 큼). → v1.0.30.0(v12): 가변 기본 요금 + 스테이킹 할인, [`VERSION_1.0.30.0_FEE_MARKET.md`](VERSION_1.0.30.0_FEE_MARKET.md)
 - ieum-wallet에 ML-DSA 서명 추가. PQ 계정은 MetaMask 사용 불가.
 
 ### 4단계: 주소 형식
