@@ -1592,30 +1592,10 @@ fn dispatch(
                 .unwrap_or(100)
                 .clamp(2, 10_000) as usize;
             let blocks: Vec<_> = state.chain.blocks.iter().rev().take(window).collect();
-            let mut intervals = Vec::new();
-            for pair in blocks.windows(2) {
-                if pair[1].height > 0 {
-                    intervals.push(pair[0].timestamp.saturating_sub(pair[1].timestamp));
-                }
-            }
-            let average = if intervals.is_empty() {
-                0.0
-            } else {
-                intervals.iter().sum::<u64>() as f64 / intervals.len() as f64
-            };
             let target = state.block_time_ms as f64 / 1_000.0;
-            let delayed = intervals
-                .iter()
-                .filter(|seconds| **seconds as f64 > target * 1.2)
-                .count();
-            let estimated_missed: u64 = intervals
-                .iter()
-                .map(|seconds| ((*seconds as f64 / target).floor() as u64).saturating_sub(1))
-                .sum();
-            Ok(
-                json!({"height": state.chain.tip_height(), "sampleBlocks": blocks.len(), "averageBlockTimeSeconds": average,
-                "delayedIntervalCount": delayed, "estimatedMissedSlots": estimated_missed, "targetBlockTimeSeconds": target}),
-            )
+            let mut stats = block_production_stats(&blocks, target);
+            stats["height"] = json!(state.chain.tip_height());
+            Ok(stats)
         }
         "txpool_status" => {
             let state = read_state(state)?;
@@ -2750,8 +2730,62 @@ fn write_state(
         .map_err(|_| (-32603, "RPC 상태 쓰기 잠금이 손상되었습니다.".into()))
 }
 
+/// 블록은 거래·예정 이벤트가 있을 때만 만들어지므로 간격에는 유휴 시간이 섞입니다.
+/// 체크포인트 앵커(timestamp 0)·제네시스·역행 간격은 통계에서 뺍니다.
+fn block_production_stats(newest_first: &[&Block], target: f64) -> Value {
+    let mut intervals: Vec<u64> = newest_first
+        .windows(2)
+        .filter(|pair| {
+            pair[1].height > 0 && pair[1].timestamp > 0 && pair[0].timestamp >= pair[1].timestamp
+        })
+        .map(|pair| pair[0].timestamp - pair[1].timestamp)
+        .collect();
+    let average = if intervals.is_empty() {
+        0.0
+    } else {
+        intervals.iter().sum::<u64>() as f64 / intervals.len() as f64
+    };
+    let delayed = intervals
+        .iter()
+        .filter(|seconds| **seconds as f64 > target * 1.2)
+        .count();
+    let estimated_missed: u64 = intervals
+        .iter()
+        .map(|seconds| ((*seconds as f64 / target).floor() as u64).saturating_sub(1))
+        .sum();
+    intervals.sort_unstable();
+    let median = intervals.get(intervals.len() / 2).copied().unwrap_or(0);
+    json!({"sampleBlocks": newest_first.len(), "sampleIntervals": intervals.len(),
+    "averageBlockTimeSeconds": average, "medianBlockTimeSeconds": median,
+    "maxIntervalSeconds": intervals.last().copied().unwrap_or(0),
+    "delayedIntervalCount": delayed, "estimatedMissedSlots": estimated_missed,
+    "targetBlockTimeSeconds": target, "productionMode": "on-demand"})
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn block_production_stats_skip_checkpoint_anchor_timestamps() {
+        let block = |height: u64, timestamp: u64| Block {
+            height,
+            previous_hash: String::new(),
+            timestamp,
+            producer: "test".into(),
+            transactions: vec![],
+            system_events: vec![],
+            hash: String::new(),
+        };
+        let anchor = block(5, 0);
+        let b6 = block(6, 1_796_000_000);
+        let b7 = block(7, 1_796_000_005);
+        let b8 = block(8, 1_796_000_015);
+        let stats = block_production_stats(&[&b8, &b7, &b6, &anchor], 5.0);
+        assert_eq!(stats["sampleIntervals"], 2);
+        assert_eq!(stats["averageBlockTimeSeconds"], 7.5);
+        assert_eq!(stats["maxIntervalSeconds"], 10);
+        assert_eq!(stats["estimatedMissedSlots"], 1);
+    }
+
     use super::*;
     use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
