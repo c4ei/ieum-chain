@@ -1,5 +1,11 @@
 # 변경 기록
 
+## 1.0.31.0 - 2026-12-08
+
+- **ethers v6 호환: 블록 태그.** `eth_getBlockByNumber`·`eth_getBlockTransactionCountByNumber`·`eth_getTransactionByBlockNumberAndIndex`가 `pending`·`safe`·`finalized`(= 최신 확정 블록, BFT 즉시 확정)와 `earliest`(= 0)를 받습니다. 이전에는 hex가 아니라며 거절해 ethers `getBlock("pending")` 등이 실패했습니다.
+- **RPC `ieum_getTransfers`(입금 감지용).** `{addresses, fromBlock, toBlock?, direction?: in|out|both, limit?}`로 확정 송금을 높이 범위로 돌려줍니다. 주소 최대 200개, 한 번에 최대 10,000블록, 결과 최대 2,000건. 결과가 잘리면 `complete:false`와 `nextBlock`으로 이어서 조회합니다(한 블록은 나누지 않아 중복·누락 없음). 금액·수수료는 십진 문자열(wei), `confirmations` 포함.
+- 합의 규칙·프로토콜 버전(12)은 바뀌지 않습니다. 노드는 순서대로 교체하면 됩니다.
+
 ## 1.0.30.0 - 2026-12-07
 
 - **프로토콜 v12(메인넷 높이 100): 바이트당 가변 수수료.** 거래 수수료 하한 = 과금 바이트 × 블록 기본 요금 × (1 - 스테이킹 할인).

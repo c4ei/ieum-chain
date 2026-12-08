@@ -1011,10 +1011,10 @@ fn dispatch(
             let selector = string_param(params, 0)?;
             let full = params.get(1).and_then(Value::as_bool).unwrap_or(false);
             let state = read_state(state)?;
-            let height = if selector == "latest" {
-                state.chain.blocks.last().map(|block| block.height)
+            let height = if state.chain.blocks.is_empty() {
+                None
             } else {
-                Some(parse_quantity_u64(selector)?)
+                Some(block_tag_height(&state, selector)?)
             };
             let block = match height {
                 Some(height) => state
@@ -1070,11 +1070,7 @@ fn dispatch(
         "eth_getBlockTransactionCountByNumber" => {
             let selector = string_param(params, 0)?;
             let state = read_state(state)?;
-            let height = if selector == "latest" {
-                state.chain.tip_height()
-            } else {
-                parse_quantity_u64(selector)?
-            };
+            let height = block_tag_height(&state, selector)?;
             let block = state
                 .archive
                 .block_by_height(height)
@@ -1088,11 +1084,7 @@ fn dispatch(
             let selector = string_param(params, 0)?;
             let index = parse_quantity_u64(string_param(params, 1)?)? as usize;
             let state = read_state(state)?;
-            let height = if selector == "latest" {
-                state.chain.tip_height()
-            } else {
-                parse_quantity_u64(selector)?
-            };
+            let height = block_tag_height(&state, selector)?;
             let block = state
                 .archive
                 .block_by_height(height)
@@ -1562,6 +1554,11 @@ fn dispatch(
             Ok(
                 json!({"height": state.chain.tip_height(), "offset": offset, "limit": limit, "total": total, "accounts": accounts}),
             )
+        }
+        // 거래소 입금 감지용: 지정 주소로 들어오거나 나간 확정 송금을 높이 범위로 조회합니다.
+        "ieum_getTransfers" => {
+            let state = read_state(state)?;
+            transfers_query(&state, params.first().unwrap_or(&Value::Null))
         }
         "ieum_validatorStatus" => {
             let state = read_state(state)?;
@@ -2798,6 +2795,145 @@ fn string_param(params: &[Value], index: usize) -> Result<&str, (i64, String)> {
         .ok_or_else(|| (-32602, format!("{index}번 문자열 파라미터가 필요합니다.")))
 }
 
+const TRANSFERS_MAX_ADDRESSES: usize = 200;
+const TRANSFERS_MAX_SPAN: u64 = 10_000;
+const TRANSFERS_MAX_LIMIT: usize = 2_000;
+
+fn block_param(
+    state: &RpcState,
+    value: Option<&Value>,
+    default: u64,
+) -> Result<u64, (i64, String)> {
+    match value {
+        None | Some(Value::Null) => Ok(default),
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .ok_or_else(|| (-32602, "블록 높이가 잘못되었습니다.".into())),
+        Some(Value::String(text)) => block_tag_height(state, text),
+        Some(_) => Err((-32602, "블록 높이가 잘못되었습니다.".into())),
+    }
+}
+
+/// params: {addresses:[...], fromBlock, toBlock?, direction?: "in"|"out"|"both", limit?}
+/// 결과가 limit에 걸리면 complete=false이고 nextBlock부터 다시 조회합니다(블록 단위로 끊어 중복·누락 없음).
+fn transfers_query(state: &RpcState, filter: &Value) -> Result<Value, (i64, String)> {
+    let addresses: std::collections::HashSet<String> = filter
+        .get("addresses")
+        .and_then(Value::as_array)
+        .ok_or_else(|| (-32602, "addresses 배열이 필요합니다.".to_string()))?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|address| normalize_address(&resolve_ledger_address(state, address)))
+        .collect();
+    if addresses.is_empty() || addresses.len() > TRANSFERS_MAX_ADDRESSES {
+        return Err((
+            -32602,
+            format!("addresses는 1~{TRANSFERS_MAX_ADDRESSES}개여야 합니다."),
+        ));
+    }
+    let direction = filter
+        .get("direction")
+        .and_then(Value::as_str)
+        .unwrap_or("in");
+    let (want_in, want_out) = match direction {
+        "in" => (true, false),
+        "out" => (false, true),
+        "both" => (true, true),
+        _ => return Err((-32602, "direction은 in, out, both 중 하나입니다.".into())),
+    };
+    let tip = state.chain.tip_height();
+    let from = block_param(state, filter.get("fromBlock"), 0)?;
+    let requested_to = block_param(state, filter.get("toBlock"), tip)?.min(tip);
+    let to = requested_to.min(from.saturating_add(TRANSFERS_MAX_SPAN - 1));
+    let limit = filter
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|value| value as usize)
+        .unwrap_or(500)
+        .clamp(1, TRANSFERS_MAX_LIMIT);
+    if from > to {
+        return Ok(json!({"fromBlock": from, "toBlock": to, "tip": tip,
+            "complete": true, "nextBlock": from, "transfers": []}));
+    }
+
+    let mut blocks: Vec<Block> = state
+        .archive
+        .load_all_blocks()
+        .map_err(|message| (-32603, message))?
+        .into_iter()
+        .filter(|block| (from..=to).contains(&block.height))
+        .collect();
+    let archived: std::collections::HashSet<u64> =
+        blocks.iter().map(|block| block.height).collect();
+    blocks.extend(
+        state
+            .chain
+            .blocks
+            .iter()
+            .filter(|block| {
+                (from..=to).contains(&block.height) && !archived.contains(&block.height)
+            })
+            .cloned(),
+    );
+    blocks.sort_by_key(|block| block.height);
+
+    let mut transfers = Vec::new();
+    let mut scanned_to = to;
+    let mut complete = true;
+    for block in &blocks {
+        let mut found = Vec::new();
+        for (index, transaction) in block.transactions.iter().enumerate() {
+            if !transaction.action.is_transfer() || transaction.amount == 0 {
+                continue;
+            }
+            let incoming = want_in && addresses.contains(&normalize_address(&transaction.to));
+            let outgoing = want_out && addresses.contains(&normalize_address(&transaction.from));
+            if !incoming && !outgoing {
+                continue;
+            }
+            found.push(json!({
+                "blockNumber": block.height,
+                "blockHash": format!("0x{}", block.hash),
+                "timestamp": block.timestamp,
+                "transactionIndex": index,
+                "hash": format!("0x{}", transaction.id()),
+                "ethereumHash": crate::raw_transaction::ethereum_hash(transaction),
+                "from": transaction.from,
+                "to": transaction.to,
+                "amount": transaction.amount.to_string(),
+                "fee": transaction.fee.to_string(),
+                "nonce": transaction.nonce,
+                "direction": if incoming { "in" } else { "out" },
+                "confirmations": tip - block.height + 1
+            }));
+        }
+        // 한 블록의 결과는 나누지 않습니다. 넘치면 이 블록부터 다음 호출에서 다시 읽습니다.
+        if !transfers.is_empty() && transfers.len() + found.len() > limit {
+            scanned_to = block.height - 1;
+            complete = false;
+            break;
+        }
+        transfers.extend(found);
+    }
+    Ok(json!({
+        "fromBlock": from,
+        "toBlock": scanned_to,
+        "tip": tip,
+        "complete": complete && to == requested_to,
+        "nextBlock": scanned_to + 1,
+        "transfers": transfers
+    }))
+}
+
+/// BFT 즉시 확정 체인이라 pending·safe·finalized는 모두 최신 확정 블록과 같습니다(ethers v6 호환).
+fn block_tag_height(state: &RpcState, selector: &str) -> Result<u64, (i64, String)> {
+    match selector {
+        "latest" | "pending" | "safe" | "finalized" => Ok(state.chain.tip_height()),
+        "earliest" => Ok(0),
+        other => parse_quantity_u64(other),
+    }
+}
+
 fn read_state(
     state: &Arc<RwLock<RpcState>>,
 ) -> Result<std::sync::RwLockReadGuard<'_, RpcState>, (i64, String)> {
@@ -3250,6 +3386,43 @@ mod tests {
         let miner = block["miner"].as_str().unwrap();
         assert!(miner.starts_with("0x") && miner.len() == 42);
         assert!(block.get("baseFeePerGas").is_none());
+        // ethers v6는 pending·finalized·safe·earliest 태그로도 블록을 읽는다.
+        for tag in ["pending", "safe", "finalized"] {
+            let tagged =
+                dispatch(&shared, "eth_getBlockByNumber", &[json!(tag), json!(false)]).unwrap();
+            assert_eq!(tagged["hash"], block["hash"], "태그 {tag}");
+        }
+        let earliest = dispatch(
+            &shared,
+            "eth_getBlockByNumber",
+            &[json!("earliest"), json!(false)],
+        )
+        .unwrap();
+        assert_eq!(earliest["number"], "0x0");
+
+        // 입금 조회: 받는 주소 기준 확정 송금이 나온다.
+        let receiver_hex = format!("0x{}", hex::encode(receiver));
+        let transfers = dispatch(
+            &shared,
+            "ieum_getTransfers",
+            &[json!({"addresses": [receiver_hex.to_uppercase().replace("0X", "0x")], "fromBlock": "earliest"})],
+        )
+        .unwrap();
+        assert_eq!(transfers["complete"], true);
+        let items = transfers["transfers"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["amount"], "100");
+        assert_eq!(items[0]["direction"], "in");
+        assert_eq!(items[0]["hash"], json!(ieum_id));
+        assert_eq!(items[0]["confirmations"], 1);
+        let none = dispatch(
+            &shared,
+            "ieum_getTransfers",
+            &[json!({"addresses": [receiver_hex], "fromBlock": "latest", "direction": "out"})],
+        )
+        .unwrap();
+        assert!(none["transfers"].as_array().unwrap().is_empty());
+        assert!(dispatch(&shared, "ieum_getTransfers", &[json!({"addresses": []})]).is_err());
 
         // IEUM ID와 keccak256(raw) 두 해시 모두로 같은 거래를 찾는다.
         let by_id = dispatch(&shared, "eth_getTransactionByHash", &[json!(ieum_id)]).unwrap();
