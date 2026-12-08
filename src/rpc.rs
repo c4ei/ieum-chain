@@ -1099,6 +1099,62 @@ fn dispatch(
                 })
                 .unwrap_or(Value::Null))
         }
+        "eth_getBlockTransactionCountByHash" => {
+            let hash = string_param(params, 0)?;
+            let state = read_state(state)?;
+            Ok(find_block_by_hash(&state, hash)?
+                .map(|block| json!(quantity(block.transactions.len() as u64)))
+                .unwrap_or(Value::Null))
+        }
+        "eth_getTransactionByBlockHashAndIndex" => {
+            let hash = string_param(params, 0)?;
+            let index = parse_quantity_u64(string_param(params, 1)?)? as usize;
+            let state = read_state(state)?;
+            Ok(find_block_by_hash(&state, hash)?
+                .as_ref()
+                .and_then(|block| {
+                    block.transactions.get(index).map(|transaction| {
+                        transaction_json(block, index, transaction, state.chain_id)
+                    })
+                })
+                .unwrap_or(Value::Null))
+        }
+        // 엉클 블록이 없는 BFT 체인입니다.
+        "eth_getUncleByBlockNumberAndIndex" | "eth_getUncleByBlockHashAndIndex" => Ok(Value::Null),
+        "eth_mining" => Ok(json!(false)),
+        "eth_hashrate" => Ok(json!("0x0")),
+        "web3_sha3" => {
+            let data = string_param(params, 0)?;
+            let bytes = hex::decode(data.trim_start_matches("0x"))
+                .map_err(|_| (-32602, "hex 데이터가 필요합니다.".to_string()))?;
+            Ok(json!(format!(
+                "0x{}",
+                hex::encode(sha3::Keccak256::digest(bytes))
+            )))
+        }
+        "eth_getBlockReceipts" => {
+            let selector = string_param(params, 0)?;
+            let state = read_state(state)?;
+            let block = if selector.len() == 66 && selector.starts_with("0x") {
+                find_block_by_hash(&state, selector)?
+            } else {
+                find_block_by_height(&state, block_tag_height(&state, selector)?)?
+            };
+            Ok(block
+                .map(|block| {
+                    Value::Array(
+                        block
+                            .transactions
+                            .iter()
+                            .enumerate()
+                            .map(|(index, transaction)| {
+                                receipt_json(&state, &block, index, transaction)
+                            })
+                            .collect(),
+                    )
+                })
+                .unwrap_or(Value::Null))
+        }
         "eth_getTransactionReceipt" => {
             let hash = string_param(params, 0)?;
             let state = read_state(state)?;
@@ -1116,74 +1172,7 @@ fn dispatch(
                 });
             Ok(transaction
                 .map(|(block, index, transaction)| {
-                    let (gas_price, mut gas_limit) =
-                        crate::raw_transaction::ethereum_fee_terms(&transaction);
-                    let gas_of = |item: &Transaction| {
-                        state
-                            .chain
-                            .evm_receipt(&item.id())
-                            .map(|receipt| u128::from(receipt.gas_used))
-                            .unwrap_or_else(|| crate::raw_transaction::ethereum_fee_terms(item).1)
-                    };
-                    let cumulative_gas = block
-                        .transactions
-                        .iter()
-                        .take(index.saturating_add(1))
-                        .map(gas_of)
-                        .fold(0_u128, u128::saturating_add);
-                    if let Some(receipt) = state.chain.evm_receipt(&transaction.id()) {
-                        gas_limit = u128::from(receipt.gas_used);
-                        let first_log_index = block
-                            .transactions
-                            .iter()
-                            .take(index)
-                            .filter_map(|item| state.chain.evm_receipt(&item.id()))
-                            .map(|item| item.logs.len())
-                            .sum::<usize>();
-                        let logs: Vec<Value> = receipt
-                            .logs
-                            .iter()
-                            .enumerate()
-                            .map(|(position, log)| {
-                                log_json(log, &block, index, &transaction, first_log_index + position)
-                            })
-                            .collect();
-                        return json!({
-                            "transactionHash": format!("0x{}", transaction.id()),
-                            "transactionIndex": quantity(index as u64),
-                            "blockHash": format!("0x{}", block.hash),
-                            "blockNumber": quantity(block.height),
-                            "from": transaction.from,
-                            "to": if transaction.to.is_empty() { Value::Null } else { json!(transaction.to) },
-                            "cumulativeGasUsed": quantity_u128(cumulative_gas),
-                            "gasUsed": quantity_u128(gas_limit),
-                            "effectiveGasPrice": quantity_u128(gas_price),
-                            "logs": logs,
-                            "logsBloom": logs_bloom(&receipt.logs),
-                            "status": if receipt.status { "0x1" } else { "0x0" },
-                            "type": "0x0",
-                            "contractAddress": receipt.contract_address,
-                            "revertData": if receipt.status { Value::Null } else { json!(receipt.output) },
-                            "ethereumHash": crate::raw_transaction::ethereum_hash(&transaction)
-                        });
-                    }
-                    json!({
-                        "transactionHash": format!("0x{}", transaction.id()),
-                        "transactionIndex": quantity(index as u64),
-                        "blockHash": format!("0x{}", block.hash),
-                        "blockNumber": quantity(block.height),
-                        "from": transaction.from,
-                        "to": transaction.to,
-                        "cumulativeGasUsed": quantity_u128(cumulative_gas),
-                        "gasUsed": quantity_u128(gas_limit),
-                        "effectiveGasPrice": quantity_u128(gas_price),
-                        "logs": [],
-                        "logsBloom": format!("0x{}", "0".repeat(512)),
-                        "status": "0x1",
-                        "type": "0x0",
-                        "contractAddress": Value::Null,
-                        "ethereumHash": crate::raw_transaction::ethereum_hash(&transaction)
-                    })
+                    receipt_json(&state, &block, index, &transaction)
                 })
                 .unwrap_or(Value::Null))
         }
@@ -2261,6 +2250,76 @@ fn evm_address(id: &str) -> String {
     format!("0x{}", hex::encode(&digest[12..]))
 }
 
+fn receipt_json(state: &RpcState, block: &Block, index: usize, transaction: &Transaction) -> Value {
+    let (gas_price, mut gas_limit) = crate::raw_transaction::ethereum_fee_terms(transaction);
+    let gas_of = |item: &Transaction| {
+        state
+            .chain
+            .evm_receipt(&item.id())
+            .map(|receipt| u128::from(receipt.gas_used))
+            .unwrap_or_else(|| crate::raw_transaction::ethereum_fee_terms(item).1)
+    };
+    let cumulative_gas = block
+        .transactions
+        .iter()
+        .take(index.saturating_add(1))
+        .map(gas_of)
+        .fold(0_u128, u128::saturating_add);
+    if let Some(receipt) = state.chain.evm_receipt(&transaction.id()) {
+        gas_limit = u128::from(receipt.gas_used);
+        let first_log_index = block
+            .transactions
+            .iter()
+            .take(index)
+            .filter_map(|item| state.chain.evm_receipt(&item.id()))
+            .map(|item| item.logs.len())
+            .sum::<usize>();
+        let logs: Vec<Value> = receipt
+            .logs
+            .iter()
+            .enumerate()
+            .map(|(position, log)| {
+                log_json(log, block, index, transaction, first_log_index + position)
+            })
+            .collect();
+        return json!({
+            "transactionHash": format!("0x{}", transaction.id()),
+            "transactionIndex": quantity(index as u64),
+            "blockHash": format!("0x{}", block.hash),
+            "blockNumber": quantity(block.height),
+            "from": transaction.from,
+            "to": if transaction.to.is_empty() { Value::Null } else { json!(transaction.to) },
+            "cumulativeGasUsed": quantity_u128(cumulative_gas),
+            "gasUsed": quantity_u128(gas_limit),
+            "effectiveGasPrice": quantity_u128(gas_price),
+            "logs": logs,
+            "logsBloom": logs_bloom(&receipt.logs),
+            "status": if receipt.status { "0x1" } else { "0x0" },
+            "type": "0x0",
+            "contractAddress": receipt.contract_address,
+            "revertData": if receipt.status { Value::Null } else { json!(receipt.output) },
+            "ethereumHash": crate::raw_transaction::ethereum_hash(transaction)
+        });
+    }
+    json!({
+        "transactionHash": format!("0x{}", transaction.id()),
+        "transactionIndex": quantity(index as u64),
+        "blockHash": format!("0x{}", block.hash),
+        "blockNumber": quantity(block.height),
+        "from": transaction.from,
+        "to": transaction.to,
+        "cumulativeGasUsed": quantity_u128(cumulative_gas),
+        "gasUsed": quantity_u128(gas_limit),
+        "effectiveGasPrice": quantity_u128(gas_price),
+        "logs": [],
+        "logsBloom": format!("0x{}", "0".repeat(512)),
+        "status": "0x1",
+        "type": "0x0",
+        "contractAddress": Value::Null,
+        "ethereumHash": crate::raw_transaction::ethereum_hash(transaction)
+    })
+}
+
 fn block_json(block: &Block, full_transactions: bool, chain_id: u64) -> Value {
     let transactions = if full_transactions {
         block
@@ -2925,6 +2984,22 @@ fn transfers_query(state: &RpcState, filter: &Value) -> Result<Value, (i64, Stri
     }))
 }
 
+fn find_block_by_height(state: &RpcState, height: u64) -> Result<Option<Block>, (i64, String)> {
+    Ok(state
+        .archive
+        .block_by_height(height)
+        .map_err(|message| (-32603, message))?
+        .or_else(|| state.chain.block_by_height(height).cloned()))
+}
+
+fn find_block_by_hash(state: &RpcState, hash: &str) -> Result<Option<Block>, (i64, String)> {
+    Ok(state
+        .archive
+        .block_by_hash(hash)
+        .map_err(|message| (-32603, message))?
+        .or_else(|| state.chain.block_by_hash(hash).cloned()))
+}
+
 /// BFT 즉시 확정 체인이라 pending·safe·finalized는 모두 최신 확정 블록과 같습니다(ethers v6 호환).
 fn block_tag_height(state: &RpcState, selector: &str) -> Result<u64, (i64, String)> {
     match selector {
@@ -3399,6 +3474,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(earliest["number"], "0x0");
+
+        // 표준 web3 조회 보완: 해시 기준 조회·블록 영수증·web3_sha3.
+        let hash = block["hash"].clone();
+        assert_eq!(
+            dispatch(
+                &shared,
+                "eth_getBlockTransactionCountByHash",
+                std::slice::from_ref(&hash)
+            )
+            .unwrap(),
+            "0x1"
+        );
+        let by_hash_index = dispatch(
+            &shared,
+            "eth_getTransactionByBlockHashAndIndex",
+            &[hash.clone(), json!("0x0")],
+        )
+        .unwrap();
+        assert_eq!(by_hash_index["hash"], json!(ieum_id));
+        for selector in [hash, json!("latest")] {
+            let receipts = dispatch(&shared, "eth_getBlockReceipts", &[selector]).unwrap();
+            assert_eq!(receipts.as_array().unwrap().len(), 1);
+            assert_eq!(receipts[0]["status"], "0x1");
+        }
+        assert_eq!(
+            dispatch(&shared, "web3_sha3", &[json!("0x68656c6c6f20776f726c64")]).unwrap(),
+            "0x47173285a8d7341e5e972fc677286384f802f8ef42a5ec5f03bbfa254cb01fad"
+        );
 
         // 입금 조회: 받는 주소 기준 확정 송금이 나온다.
         let receiver_hex = format!("0x{}", hex::encode(receiver));
