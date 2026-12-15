@@ -1,5 +1,16 @@
 # 변경 기록
 
+## 1.0.32.0 - 2026-12-15
+
+- **RPC 시뮬레이션 보호(`eth_call`·`eth_estimateGas`).** 무한 루프 계약 같은 무거운 호출이 노드를 느리게 만들지 못하게 합니다.
+  - 시뮬레이션 가스 상한 3천만(블록 한도) → **1천만**. 요청에 gas를 더 크게 적어도 1천만으로 줄입니다.
+  - 노드 전체 동시 시뮬레이션 **2개**(`IEUM_RPC_SIM_CONCURRENCY`). 넘치면 기다리지 않고 `-32005` busy 오류.
+  - 상태를 짧게 복사하고 읽기 잠금을 바로 풀고 EVM은 잠금 밖에서 실행합니다. 무거운 호출 중에도 블록 기록이 기다리지 않습니다.
+  - `eth_estimateGas`는 실제 사용량으로 먼저 상한을 좁혀 보통 1~2번 실행으로 끝납니다(이전 약 25번). 결과 값은 같습니다.
+- **RPC 처리를 blocking 풀에서 실행.** 잠금·EVM 같은 동기 작업이 비동기 작업자 스레드를 붙잡지 않아, 요청이 몰려도 P2P·합의 처리가 멈추지 않습니다.
+- **batch 요청은 1~100개.** 넘으면 `-32600`.
+- 합의 규칙·블록 가스 한도·프로토콜 버전(12)은 바뀌지 않습니다. 노드는 한 대씩 교체하면 됩니다.
+
 ## 1.0.31.0 - 2026-12-08
 
 - **ethers v6 호환: 블록 태그.** `eth_getBlockByNumber`·`eth_getBlockTransactionCountByNumber`·`eth_getTransactionByBlockNumberAndIndex`가 `pending`·`safe`·`finalized`(= 최신 확정 블록, BFT 즉시 확정)와 `earliest`(= 0)를 받습니다. 이전에는 hex가 아니라며 거절해 ethers `getBlock("pending")` 등이 실패했습니다.
