@@ -695,26 +695,43 @@ async fn handle_health(
     )
 }
 
+/// 한 번에 받는 batch 요청 수 상한입니다.
+const MAX_BATCH: usize = 100;
+
 async fn handle_rpc(
     axum::extract::State(state): axum::extract::State<Arc<RwLock<RpcState>>>,
     Json(request): Json<Value>,
 ) -> Json<Value> {
-    if let Some(requests) = request.as_array() {
-        if requests.is_empty() {
-            return Json(json!({
-                "jsonrpc": "2.0",
-                "id": null,
-                "error": {"code": -32600, "message": "빈 batch 요청은 허용되지 않습니다."}
-            }));
-        }
-        return Json(Value::Array(
+    if let Some(requests) = request.as_array()
+        && (requests.is_empty() || requests.len() > MAX_BATCH)
+    {
+        return Json(json!({
+            "jsonrpc": "2.0",
+            "id": null,
+            "error": {"code": -32600, "message": format!("batch 요청은 1~{MAX_BATCH}개만 허용됩니다.")}
+        }));
+    }
+    // RPC 처리(잠금·EVM 실행)는 동기 작업이라 비동기 작업자 스레드를 막지 않게 blocking 풀에서 돌립니다.
+    // 그래서 무거운 요청이 몰려도 P2P·합의 처리가 멈추지 않습니다.
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    match tokio::task::spawn_blocking(move || match request.as_array() {
+        Some(requests) => Value::Array(
             requests
                 .iter()
                 .map(|request| rpc_response(&state, request))
                 .collect(),
-        ));
+        ),
+        None => rpc_response(&state, &request),
+    })
+    .await
+    {
+        Ok(response) => Json(response),
+        Err(_) => Json(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": {"code": -32603, "message": "RPC 처리 중 내부 오류가 발생했습니다."}
+        })),
     }
-    Json(rpc_response(&state, &request))
 }
 
 fn rpc_response(state: &Arc<RwLock<RpcState>>, request: &Value) -> Value {
@@ -939,8 +956,9 @@ fn dispatch(
         }
         "eth_gasPrice" => Ok(json!("0x1")),
         "eth_estimateGas" => {
-            let state = read_state(state)?;
-            estimate_gas(&state, params)
+            let _permit = SimPermit::acquire()?;
+            let (snapshot, call) = simulation_snapshot(state, params)?;
+            estimate_gas(&snapshot, call)
         }
         "eth_getCode" => {
             let address = string_param(params, 0)?;
@@ -965,9 +983,9 @@ fn dispatch(
             )))
         }
         "eth_call" => {
-            let state = read_state(state)?;
-            let call = simulation_call(&state, params, crate::evm::CALL_GAS_LIMIT)?;
-            let result = simulate_call(&state, &call)?;
+            let _permit = SimPermit::acquire()?;
+            let (snapshot, call) = simulation_snapshot(state, params)?;
+            let result = snapshot.simulate(&call)?;
             if result.success {
                 Ok(json!(format!("0x{}", hex::encode(result.output))))
             } else {
@@ -2567,7 +2585,7 @@ fn simulation_call(
         .map(parse_quantity_u64)
         .transpose()?
         .unwrap_or(default_gas)
-        .min(crate::evm::BLOCK_GAS_LIMIT);
+        .min(crate::evm::CALL_GAS_LIMIT);
     let caller_key = crate::evm::address_key(caller);
     Ok(crate::evm::EvmCall {
         caller,
@@ -2580,21 +2598,97 @@ fn simulation_call(
     })
 }
 
-fn simulate_call(
-    state: &RpcState,
-    call: &crate::evm::EvmCall,
-) -> Result<crate::evm::SimulationResult, (i64, String)> {
+/// 시뮬레이션용 상태 복사본입니다. 읽기 잠금은 복사하는 동안만 쥐고, EVM 실행은 잠금 밖에서 합니다.
+/// 그래서 무거운 eth_call이 와도 블록 기록(쓰기 잠금)이 기다리지 않습니다.
+struct SimSnapshot {
+    balances: HashMap<crate::model::Address, u128>,
+    nonces: HashMap<crate::model::Address, u64>,
+    evm: crate::evm::EvmState,
+    chain_id: u64,
+    height: u64,
+}
+
+impl SimSnapshot {
+    fn simulate(
+        &self,
+        call: &crate::evm::EvmCall,
+    ) -> Result<crate::evm::SimulationResult, (i64, String)> {
+        let context = crate::evm::BlockContext {
+            chain_id: self.chain_id,
+            height: self.height,
+            timestamp: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|duration| duration.as_secs())
+                .unwrap_or_default(),
+            producer: "simulation",
+        };
+        crate::evm::simulate(context, call, &self.balances, &self.nonces, &self.evm)
+            .map_err(|message| (-32000, message))
+    }
+}
+
+fn simulation_snapshot(
+    state: &Arc<RwLock<RpcState>>,
+    params: &[Value],
+) -> Result<(SimSnapshot, crate::evm::EvmCall), (i64, String)> {
+    let state = read_state(state)?;
+    let call = simulation_call(&state, params, crate::evm::CALL_GAS_LIMIT)?;
     let (balances, nonces, evm) = state.chain.execution_state();
-    let context = crate::evm::BlockContext {
+    let snapshot = SimSnapshot {
+        balances: balances.clone(),
+        nonces: nonces.clone(),
+        evm: evm.clone(),
         chain_id: state.chain_id,
         height: state.chain.tip_height().saturating_add(1),
-        timestamp: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|duration| duration.as_secs())
-            .unwrap_or_default(),
-        producer: "simulation",
     };
-    crate::evm::simulate(context, call, balances, nonces, evm).map_err(|message| (-32000, message))
+    Ok((snapshot, call))
+}
+
+/// 노드 전체에서 동시에 도는 시뮬레이션 수를 제한합니다(기본 2, IEUM_RPC_SIM_CONCURRENCY).
+/// 자리가 없으면 기다리지 않고 바로 busy 오류를 돌려줍니다.
+static SIM_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn sim_concurrency() -> usize {
+    static LIMIT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *LIMIT.get_or_init(|| {
+        std::env::var("IEUM_RPC_SIM_CONCURRENCY")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(2)
+    })
+}
+
+struct SimPermit;
+
+impl SimPermit {
+    fn acquire() -> Result<Self, (i64, String)> {
+        use std::sync::atomic::Ordering;
+        let limit = sim_concurrency();
+        let mut running = SIM_RUNNING.load(Ordering::Acquire);
+        // 버전에 따라 이름이 바뀐 fetch_update 대신 compare_exchange로 직접 올립니다.
+        while running < limit {
+            match SIM_RUNNING.compare_exchange_weak(
+                running,
+                running + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(SimPermit),
+                Err(current) => running = current,
+            }
+        }
+        Err((
+            -32005,
+            "시뮬레이션 요청이 몰려 있습니다. 잠시 후 다시 시도하세요.".into(),
+        ))
+    }
+}
+
+impl Drop for SimPermit {
+    fn drop(&mut self) {
+        SIM_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
 }
 
 fn revert_error(result: &crate::evm::SimulationResult) -> (i64, String) {
@@ -2622,18 +2716,40 @@ fn revert_reason(output: &[u8]) -> Option<String> {
 }
 
 /// 성공하는 가장 작은 gasLimit을 이분 탐색으로 찾습니다(환불·63/64 규칙 때문에 gasUsed보다 클 수 있음).
-fn estimate_gas(state: &RpcState, params: &[Value]) -> Result<Value, (i64, String)> {
-    let mut call = simulation_call(state, params, crate::evm::CALL_GAS_LIMIT)?;
+/// 가장 적은 성공 가스를 찾습니다. 실제로 쓴 가스(환급 전)로 먼저 상한을 좁혀
+/// 대부분 1~2번 실행으로 끝나고, 결과는 상한 전체를 이진 탐색한 값과 같습니다.
+fn estimate_gas(
+    snapshot: &SimSnapshot,
+    mut call: crate::evm::EvmCall,
+) -> Result<Value, (i64, String)> {
     let upper = call.gas_limit;
-    let first = simulate_call(state, &call)?;
+    let first = snapshot.simulate(&call)?;
     if !first.success {
         return Err(revert_error(&first));
     }
-    let (mut low, mut high) = (first.gas_used.saturating_sub(1), upper);
-    while low + 1 < high {
+    let mut low = first.gas_used.saturating_sub(1);
+    let mut high = upper;
+    // 환급 전 사용량, 그다음 63/64 규칙 여유를 둔 값으로 상한을 좁혀 봅니다.
+    let spent = first.gas_spent.max(first.gas_used);
+    for candidate in [spent, spent.saturating_mul(64) / 63 + 2_300] {
+        if candidate <= low || candidate >= high {
+            continue;
+        }
+        call.gas_limit = candidate;
+        match snapshot.simulate(&call) {
+            Ok(result) if result.success => {
+                high = candidate;
+                break;
+            }
+            _ => low = candidate,
+        }
+    }
+    let mut rounds = 0;
+    while low + 1 < high && rounds < 40 {
+        rounds += 1;
         let middle = low + (high - low) / 2;
         call.gas_limit = middle;
-        match simulate_call(state, &call) {
+        match snapshot.simulate(&call) {
             Ok(result) if result.success => high = middle,
             _ => low = middle,
         }
@@ -3254,6 +3370,99 @@ mod tests {
             .unwrap(),
             json!("0x1")
         );
+    }
+
+    /// 이전 방식(상한 전체 이진 탐색)으로 구한 최소 가스입니다. 새 estimate_gas와 결과가 같아야 합니다.
+    fn reference_estimate(snapshot: &SimSnapshot, mut call: crate::evm::EvmCall) -> u64 {
+        let first = snapshot.simulate(&call).unwrap();
+        assert!(first.success);
+        let (mut low, mut high) = (first.gas_used.saturating_sub(1), call.gas_limit);
+        while low + 1 < high {
+            let middle = low + (high - low) / 2;
+            call.gas_limit = middle;
+            match snapshot.simulate(&call) {
+                Ok(result) if result.success => high = middle,
+                _ => low = middle,
+            }
+        }
+        high
+    }
+
+    #[test]
+    fn simulation_gas_is_capped_and_infinite_loop_stops_at_cap() {
+        let shared = RpcServer::new(test_rpc_config("sim-gas-cap")).state;
+        // 생성 코드 JUMPDEST PUSH1 0 JUMP: 끝없이 도는 생성자
+        let looping = json!({"data": "0x5b600056", "gas": "0x1c9c380"});
+        let (snapshot, call) =
+            simulation_snapshot(&shared, std::slice::from_ref(&looping)).unwrap();
+        assert_eq!(
+            call.gas_limit,
+            crate::evm::CALL_GAS_LIMIT,
+            "요청 gas 3천만도 상한으로 줄입니다"
+        );
+        let started = std::time::Instant::now();
+        let result = snapshot.simulate(&call).unwrap();
+        assert!(!result.success);
+        assert!(result.gas_spent <= crate::evm::CALL_GAS_LIMIT);
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        assert!(dispatch(&shared, "eth_call", &[looping.clone(), json!("latest")]).is_err());
+        assert!(dispatch(&shared, "eth_estimateGas", &[looping]).is_err());
+        let (_, small) =
+            simulation_snapshot(&shared, &[json!({"data": "0x00", "gas": "0x5208"})]).unwrap();
+        assert_eq!(small.gas_limit, 21_000, "상한보다 작은 gas는 그대로 둡니다");
+    }
+
+    #[test]
+    fn estimate_gas_matches_full_binary_search() {
+        let shared = RpcServer::new(test_rpc_config("sim-estimate")).state;
+        // 저장(SSTORE) 후 지우기(환급)가 있는 생성 코드와 단순 생성 코드
+        for data in ["0x600160005560006000556000600055", "0x6001600101", "0x"] {
+            let params = [json!({"data": data})];
+            let (snapshot, call) = simulation_snapshot(&shared, &params).unwrap();
+            let expected = reference_estimate(&snapshot, call.clone());
+            let got = estimate_gas(&snapshot, call).unwrap();
+            assert_eq!(got, json!(quantity(expected)), "data {data}");
+            assert_eq!(dispatch(&shared, "eth_estimateGas", &params).unwrap(), got);
+        }
+    }
+
+    #[test]
+    fn sim_permits_are_limited_and_released() {
+        let mut held = Vec::new();
+        loop {
+            match SimPermit::acquire() {
+                Ok(permit) => held.push(permit),
+                Err((code, _)) => {
+                    assert_eq!(code, -32005);
+                    break;
+                }
+            }
+            assert!(held.len() <= sim_concurrency());
+        }
+        drop(held);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while SimPermit::acquire().is_err() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "해제 뒤 다시 받을 수 있어야 합니다"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[tokio::test]
+    async fn handle_rpc_limits_batch_size_and_runs_off_the_async_workers() {
+        let shared = RpcServer::new(test_rpc_config("sim-batch")).state;
+        let call = |id: usize| json!({"jsonrpc": "2.0", "id": id, "method": "eth_blockNumber", "params": []});
+        let too_many = Value::Array((0..=MAX_BATCH).map(call).collect());
+        let Json(response) =
+            handle_rpc(axum::extract::State(Arc::clone(&shared)), Json(too_many)).await;
+        assert_eq!(response["error"]["code"], -32600);
+        let ok = Value::Array((0..MAX_BATCH).map(call).collect());
+        let Json(response) = handle_rpc(axum::extract::State(Arc::clone(&shared)), Json(ok)).await;
+        assert_eq!(response.as_array().unwrap().len(), MAX_BATCH);
+        let Json(single) = handle_rpc(axum::extract::State(shared), Json(call(7))).await;
+        assert_eq!(single, json!({"jsonrpc": "2.0", "id": 7, "result": "0x0"}));
     }
 
     #[test]

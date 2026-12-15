@@ -21,8 +21,9 @@ use std::collections::{BTreeMap, HashMap};
 pub const EVM_PROTOCOL_VERSION: u32 = 4;
 /// 블록 하나에 담을 수 있는 EVM 거래 gasLimit 합계입니다.
 pub const BLOCK_GAS_LIMIT: u64 = 30_000_000;
-/// eth_call·eth_estimateGas 시뮬레이션 기본 가스입니다.
-pub const CALL_GAS_LIMIT: u64 = BLOCK_GAS_LIMIT;
+/// eth_call·eth_estimateGas 시뮬레이션 가스 상한입니다. RPC 전용(합의와 무관)이며,
+/// 무한 루프 계약 등으로 노드 CPU를 오래 쓰지 않게 블록 한도보다 낮게 둡니다.
+pub const CALL_GAS_LIMIT: u64 = 10_000_000;
 
 /// 계약 코드와 스토리지입니다. BTreeMap이라 직렬화·해시 순서가 항상 같습니다.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
