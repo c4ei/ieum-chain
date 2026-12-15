@@ -2665,17 +2665,23 @@ impl SimPermit {
     fn acquire() -> Result<Self, (i64, String)> {
         use std::sync::atomic::Ordering;
         let limit = sim_concurrency();
-        SIM_RUNNING
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |running| {
-                (running < limit).then_some(running + 1)
-            })
-            .map(|_| SimPermit)
-            .map_err(|_| {
-                (
-                    -32005,
-                    "시뮬레이션 요청이 몰려 있습니다. 잠시 후 다시 시도하세요.".into(),
-                )
-            })
+        let mut running = SIM_RUNNING.load(Ordering::Acquire);
+        // 버전에 따라 이름이 바뀐 fetch_update 대신 compare_exchange로 직접 올립니다.
+        while running < limit {
+            match SIM_RUNNING.compare_exchange_weak(
+                running,
+                running + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Ok(SimPermit),
+                Err(current) => running = current,
+            }
+        }
+        Err((
+            -32005,
+            "시뮬레이션 요청이 몰려 있습니다. 잠시 후 다시 시도하세요.".into(),
+        ))
     }
 }
 
