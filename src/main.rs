@@ -1,12 +1,12 @@
 use clap::{Args as ClapArgs, Parser, Subcommand, ValueEnum};
 use ieum_chain::{
     AccountWallet, ConsensusRuntime, ConsensusTimeouts, EventSchedule, EvidenceStore,
-    ExternalSigner, FinalityStore, GenesisConfig, Keystore, NetworkCommand, NetworkConfig,
-    NetworkEvent, NodeRewardRegistration, NodeServiceAttestation, NodeWalletKeystore, P2pNode,
-    RpcConfig, RpcServer, ScheduledEvent, ScheduledEventAction, SnapshotAttestation,
-    SnapshotCertificate, StateSnapshot, SyncTip, TipQuorum, Transaction, UpgradeSchedule,
-    Validator, ValidatorRegistration, ValidatorSigner, Wallet, log_error, log_info,
-    logger::init_server_log, node_key::load_or_create_node_key,
+    ExternalSigner, FinalityStore, GenesisConfig, Keystore, LatePrecommitStore, NetworkCommand,
+    NetworkConfig, NetworkEvent, NodeRewardRegistration, NodeServiceAttestation,
+    NodeWalletKeystore, P2pNode, RpcConfig, RpcServer, ScheduledEvent, ScheduledEventAction,
+    SnapshotAttestation, SnapshotCertificate, StateSnapshot, SyncTip, TipQuorum, Transaction,
+    UpgradeSchedule, Validator, ValidatorRegistration, ValidatorSigner, Wallet, log_error,
+    log_info, logger::init_server_log, node_key::load_or_create_node_key,
 };
 use libp2p::{Multiaddr, multiaddr::Protocol};
 use rand_core::{OsRng, RngCore};
@@ -1084,6 +1084,16 @@ async fn main() -> Result<(), String> {
     for certificate in &certificate_history {
         rpc.record_finality(certificate.clone())?;
     }
+    // 확정 뒤 늦게 도착한 precommit(서명률 통계용)을 복원합니다. 실패해도 노드 시작을 막지 않습니다.
+    let late_precommit_store = LatePrecommitStore::new(&args.rpc_data_dir)?;
+    let late_restored = late_precommit_store
+        .load()
+        .iter()
+        .filter(|vote| rpc.record_late_precommit(vote).unwrap_or(false))
+        .count();
+    if late_restored > 0 {
+        log_info!("[BFT 늦은 서명 복원] {late_restored}개");
+    }
     let imported = consensus.import_certificate_history(certificate_history)?;
     if imported > 0 {
         log_info!("[BFT 인증서 복원] {imported}개");
@@ -1977,6 +1987,13 @@ async fn main() -> Result<(), String> {
                         }
                     }
                     Some(NetworkEvent::ConsensusReceived { message, .. }) if !is_client && local_is_validator => {
+                        // 이미 확정한 높이의 precommit은 서명률 통계에만 더합니다(합의에는 영향 없음, 오류는 무시).
+                        if message.height <= consensus.chain.tip_height()
+                            && let Ok(true) = rpc.record_late_precommit(&message)
+                            && let Err(error) = late_precommit_store.append(&message)
+                        {
+                            log_error!("[BFT 늦은 서명 저장 실패] {error}");
+                        }
                         match consensus.receive_vote(message.clone()) {
                             Ok(Some(precommit)) => {
                                 commands.send(NetworkCommand::PublishConsensus(precommit.clone())).await.map_err(|e| e.to_string())?;

@@ -74,7 +74,7 @@ pub use consensus_runtime::{ConsensusRuntime, ConsensusTimeouts};
 pub use consensus_wal::ConsensusWal;
 pub use embedded_db::EmbeddedDb;
 pub use evidence_store::EvidenceStore;
-pub use finality_store::FinalityStore;
+pub use finality_store::{FinalityStore, LatePrecommitStore};
 pub use genesis::GenesisConfig;
 pub use holder_rewards::HolderRewardPolicy;
 pub use keystore::Keystore;
