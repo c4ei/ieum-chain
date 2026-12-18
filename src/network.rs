@@ -13,7 +13,7 @@ use libp2p::{
     identity::Keypair,
     kad, mdns,
     multiaddr::Protocol,
-    noise, ping, relay, request_response,
+    ping, relay, request_response,
     swarm::{ConnectionId, NetworkBehaviour, SwarmEvent, dial_opts::DialOpts},
     upnp,
 };
@@ -878,11 +878,9 @@ impl P2pNode {
         let mut swarm = SwarmBuilder::with_existing_identity(identity_key)
             .with_tokio()
             .with_quic()
-            // 릴레이 경로도 TLS 1.3(X25519MLKEM768)을 먼저 협상합니다. Noise(X25519)는 1.0.28.0 이하 노드와의 호환용입니다.
-            .with_relay_client(
-                (libp2p::tls::Config::new, noise::Config::new),
-                libp2p::yamux::Config::default,
-            )
+            // 릴레이 경로도 TLS 1.3(X25519MLKEM768)만 씁니다. 1.0.28.0 이하 호환용 Noise(X25519)는 1.0.34.0에서 뺐습니다
+            // (그 노드들은 높이 100의 프로토콜 v12 이후 블록을 받을 수 없어 이미 따라오지 못합니다).
+            .with_relay_client(libp2p::tls::Config::new, libp2p::yamux::Config::default)
             .map_err(|error| error.to_string())?
             .with_behaviour(
                 move |key,

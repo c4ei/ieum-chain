@@ -1870,6 +1870,7 @@ fn dispatch(
             let transaction: Transaction = serde_json::from_value(value)
                 .map_err(|error| (-32602, format!("서명 거래 형식 오류: {error}")))?;
             crate::wallet::verify_transaction(&transaction).map_err(|message| (-32000, message))?;
+            reject_mixed_case_recipient(&transaction.to).map_err(|message| (-32000, message))?;
             if matches!(transaction.action, crate::model::TransactionAction::Evm) {
                 return Err((
                     -32000,
@@ -2282,6 +2283,18 @@ fn resolve_ledger_address(state: &RpcState, address: &str) -> String {
         .get(&normalized)
         .map(AccountWallet::address)
         .unwrap_or(normalized)
+}
+
+/// 일반 송금은 받는 주소 문자열을 그대로 잔액 키로 씁니다. 체크섬(대소문자 섞인) 0x 주소로 보내면
+/// 어느 조회에도 잡히지 않는 잔액이 되므로 제출 단계에서 거절합니다(1.0.34.0, 합의 규칙은 그대로).
+fn reject_mixed_case_recipient(to: &str) -> Result<(), String> {
+    if to.starts_with("0x") && to != to.to_ascii_lowercase() {
+        return Err(format!(
+            "받는 0x 주소는 소문자여야 합니다: {}",
+            to.to_ascii_lowercase()
+        ));
+    }
+    Ok(())
 }
 
 fn normalize_address(address: &str) -> String {
@@ -3268,6 +3281,20 @@ mod tests {
                 .join("ledger"),
             ..RpcConfig::default()
         }
+    }
+
+    #[test]
+    fn mixed_case_0x_recipient_is_rejected_before_mempool() {
+        assert!(reject_mixed_case_recipient("0xf0e63dc17dadbfaa107f8d0d23c76e9238439f95").is_ok());
+        assert!(
+            reject_mixed_case_recipient(
+                "ieum1qxz6nwxygaagc5s0pgn9xzrvmjkmsfcg2dj82n3erlhktw28j3zswm776y6"
+            )
+            .is_ok()
+        );
+        let error =
+            reject_mixed_case_recipient("0xf0e63Dc17DaDBFAa107f8d0D23c76E9238439F95").unwrap_err();
+        assert!(error.contains("0xf0e63dc17dadbfaa107f8d0d23c76e9238439f95"));
     }
 
     #[test]

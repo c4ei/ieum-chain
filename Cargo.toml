@@ -1,6 +1,6 @@
 [package]
 name = "ieum-chain"
-version = "1.0.33-0"
+version = "1.0.34-0"
 edition = "2024"
 
 [dependencies]
@@ -27,7 +27,6 @@ libp2p = { version = "0.56", features = [
     "relay",
     "upnp",
     "ping",
-    "noise",
     "request-response",
     "tls",
     "cbor",
