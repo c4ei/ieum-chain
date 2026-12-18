@@ -1,5 +1,12 @@
 # 변경 기록
 
+## 1.0.34.0 - 2026-12-18
+
+- **ieum1 계약 호출 CLI `account call`.** `ieum-chain account call --from ieum1… --to 0x계약 --data 0x… [--value] [--gas-limit] [--dry-run]`. 노드 가스 추정에 바이트 요금(v12)만큼을 더해 서명하고 영수증까지 기다립니다. 재단 잠금 계약(`0x42e0efb40f0bbd75b1e1f5727549a1d48fc6e7d7`)의 매달 `release()`(`--data 0x86d1a69f`)를 재단 키로 부를 때 씁니다(첫 해제 2027-03-01).
+- **대소문자 섞인 0x 받는 주소 거절.** 일반 송금은 받는 주소 문자열을 그대로 잔액 키로 써서, 체크섬 0x 주소로 보내면 어느 조회에도 잡히지 않는 잔액이 됐습니다(높이 125, 1 IEUM). `ieum_sendSignedTransaction`이 소문자가 아닌 0x 받는 주소를 거절하고 소문자 주소를 알려 줍니다. `account send`는 0x 주소를 소문자로 바꿔 보냅니다. 블록·합의 규칙과 프로토콜 버전(12)은 그대로입니다.
+- **자동 업데이트 manifest 주소 수정.** 기본 `config/update.json`이 저장소 `main/download/update-manifest.json`(2026-08 1.0.7.1에서 멈춤)을 보던 것을 릴리스 자산 `releases/latest/download/update-manifest.json`으로 바꿨습니다. 노드 배포본(`make-node-package.sh`) 기본값도 같습니다.
+- **옛 Noise(X25519) 통신 경로 제거.** 릴레이 경로는 TLS 1.3(X25519MLKEM768)만 씁니다. Noise는 1.0.28.0 이하 노드 호환용이었고, 그 노드들은 높이 100(v12) 이후 블록을 받을 수 없어 이미 따라오지 못합니다. 현재 외부 피어 0대(메인 4대끼리만 연결)라 영향 없음.
+
 ## 1.0.33.0 - 2026-12-18
 
 - **늦게 도착한 검증자 서명도 서명률에 반영.** BFT는 검증자 2/3 초과 precommit이 모이면 바로 확정하므로, 조금 늦게 온 정상 서명은 확정 인증서에 들어가지 못하고 `ieum_validatorStatus` 서명률이 실제보다 낮게 보였습니다(운영 노드2~4 약 58~74%).

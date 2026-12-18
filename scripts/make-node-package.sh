@@ -12,7 +12,7 @@ manifest="$output_dir/update-manifest.json"
 update_config="$root_dir/config/update.json"
 private_key="${IEUM_RELEASE_PRIVATE_KEY:-$root_dir/backups/release-private.pem}"
 artifact_base_url="${IEUM_ARTIFACT_BASE_URL:-https://raw.githubusercontent.com/c4ei/ieum-chain/main/download}"
-manifest_url="${IEUM_MANIFEST_URL:-$artifact_base_url/update-manifest.json}"
+manifest_url="${IEUM_MANIFEST_URL:-https://github.com/c4ei/ieum-chain/releases/latest/download/update-manifest.json}"
 protocol_version="${IEUM_PROTOCOL_VERSION:-$(sed -n 's/^const SUPPORTED_PROTOCOL_VERSION: u32 = \([0-9][0-9]*\);/\1/p' "$root_dir/src/main.rs" | head -n 1)}"
 
 [[ -n "$version" ]] || {

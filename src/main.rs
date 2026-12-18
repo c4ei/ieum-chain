@@ -292,6 +292,34 @@ enum AccountCommand {
         #[arg(long, default_value_t = 8989)]
         rpc_port: u16,
     },
+    /// ieum1(ML-DSA) 계정으로 계약을 호출합니다(PqEvm, 프로토콜 v11). 재단 잠금 계약의 매달 `release()` 등에 씁니다.
+    /// 가스는 노드 추정값에 바이트 요금(v12)만큼을 더해 잡고, 영수증까지 기다려 성공 여부를 출력합니다.
+    Call {
+        /// 보내는 ieum1 계정
+        #[arg(long)]
+        from: String,
+        /// 계약 주소(0x 40자리, 소문자로 바꿔 씁니다)
+        #[arg(long)]
+        to: String,
+        /// calldata(0x hex). 예: release() = 0x86d1a69f
+        #[arg(long)]
+        data: String,
+        /// 함께 보낼 IEUM(기본 0)
+        #[arg(long, default_value = "0")]
+        value: String,
+        /// 가스 한도를 직접 정합니다(없으면 노드 추정 × 1.2 + 바이트 요금분)
+        #[arg(long)]
+        gas_limit: Option<u64>,
+        /// 실제로 보내지 않고 가스·수수료만 보여 줍니다.
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long, default_value = "data/keystore")]
+        keystore_dir: PathBuf,
+        #[arg(long, default_value = DEFAULT_ACCOUNT_PASSWORD_FILE)]
+        password_file: PathBuf,
+        #[arg(long, default_value_t = 8989)]
+        rpc_port: u16,
+    },
     /// 계정의 확정 잔액을 IEUM과 최소 단위로 조회합니다.
     Balance {
         address: String,
@@ -2784,6 +2812,29 @@ fn run_account_command(command: AccountCommand) -> Result<(), String> {
             let wallet = keystore.load(&from, password.trim())?;
             send_wallet_balance(&wallet, to, amount, fee, rpc_port)
         }
+        AccountCommand::Call {
+            from,
+            to,
+            data,
+            value,
+            gas_limit,
+            dry_run,
+            keystore_dir,
+            password_file,
+            rpc_port,
+        } => {
+            if !ieum_chain::pq::is_pq_address(&from) {
+                return Err("계약 호출은 ieum1 계정만 할 수 있습니다.".into());
+            }
+            let password = fs::read_to_string(&password_file).map_err(|error| {
+                format!(
+                    "계정 암호 파일 읽기 실패({}): {error}",
+                    password_file.display()
+                )
+            })?;
+            let wallet = Keystore::new(keystore_dir)?.load_pq(&from, password.trim())?;
+            call_contract(&wallet, &to, &data, &value, gas_limit, dry_run, rpc_port)
+        }
         AccountCommand::Balance { address, rpc_port } => {
             validate_account_address(&address)?;
             let response = rpc_call(
@@ -2966,6 +3017,12 @@ fn send_wallet_balance<W: CliTransferWallet>(
     rpc_port: u16,
 ) -> Result<(), String> {
     validate_account_address(&to)?;
+    // 체인은 받는 주소 문자열을 그대로 잔액 키로 씁니다. 0x 주소는 소문자로만 보냅니다.
+    let to = if to.starts_with("0x") {
+        to.to_ascii_lowercase()
+    } else {
+        to
+    };
     let fee = parse_ieum_amount(&fee)?;
     let balance_response = rpc_call(
         rpc_port,
@@ -3025,6 +3082,144 @@ fn send_wallet_balance<W: CliTransferWallet>(
             .unwrap_or("거래 해시 없음")
     );
     Ok(())
+}
+
+/// ieum1 계정의 계약 호출(PqEvm)을 서명해 보내고 영수증을 기다립니다.
+fn call_contract(
+    wallet: &Wallet,
+    to: &str,
+    data: &str,
+    value: &str,
+    gas_limit: Option<u64>,
+    dry_run: bool,
+    rpc_port: u16,
+) -> Result<(), String> {
+    let to = to.to_ascii_lowercase();
+    if !(to.starts_with("0x") && to.len() == 42 && to[2..].bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err("--to 는 0x로 시작하는 40자리 계약 주소여야 합니다.".into());
+    }
+    let data = data.trim_start_matches("0x").to_ascii_lowercase();
+    if data.is_empty()
+        || !data.len().is_multiple_of(2)
+        || !data.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("--data 는 0x로 시작하는 짝수 길이 hex여야 합니다.".into());
+    }
+    let value = parse_ieum_amount(value)?;
+    let from = wallet.address();
+    let alias = ieum_chain::pq::pq_evm_address(&from)?;
+    let rpc = |id: u64, method: &str, params: serde_json::Value| {
+        rpc_call(
+            rpc_port,
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+        )
+    };
+    let quote = rpc(1, "ieum_feeQuote", serde_json::json!([{ "address": from }]))?;
+    let quote = quote.get("result").cloned().unwrap_or_default();
+    let rate = quote
+        .get("baseFeePerByte")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|v| v.parse::<u128>().ok())
+        .unwrap_or(ieum_chain::fee_market::FLOOR_FEE_PER_BYTE)
+        .max(ieum_chain::fee_market::FLOOR_FEE_PER_BYTE);
+    let discount = quote
+        .get("discountBps")
+        .and_then(serde_json::Value::as_u64)
+        .map(u128::from)
+        .unwrap_or(0);
+    let gas_price = u64::try_from(rate.max(ieum_chain::fee_market::GWEI))
+        .map_err(|_| "바이트당 요금이 너무 큽니다.".to_string())?;
+    let gas = match gas_limit {
+        Some(gas) => gas,
+        None => {
+            let estimate = rpc(
+                2,
+                "eth_estimateGas",
+                serde_json::json!([{ "from": alias, "to": to, "data": format!("0x{data}"), "value": format!("0x{value:x}") }]),
+            )?;
+            if let Some(error) = estimate.get("error") {
+                return Err(format!("가스 추정 실패(계약이 거절함): {error}"));
+            }
+            let estimate = u64::try_from(parse_rpc_quantity(&estimate, "가스 추정")?)
+                .map_err(|_| "가스 추정값이 너무 큽니다.".to_string())?;
+            estimate.saturating_mul(12) / 10
+        }
+    };
+    // 바이트 요금(v12)은 서명한 가스 예산(gas_limit × gas_price) 안에서 빠지므로 그만큼 가스를 더 잡습니다.
+    let signature_hex = 2 * (1_312 + 2_420) as u64;
+    let bytes = ieum_chain::fee_market::BASE_BILLABLE_BYTES + signature_hex + data.len() as u64;
+    let byte_fee = ieum_chain::fee_market::fee_for(bytes, rate, discount);
+    let gas_limit = gas.saturating_add(
+        u64::try_from(byte_fee.div_ceil(u128::from(gas_price))).unwrap_or(u64::MAX),
+    );
+    if gas_limit > 30_000_000 {
+        return Err(format!(
+            "가스 한도 {gas_limit}가 블록 한도 30,000,000을 넘습니다."
+        ));
+    }
+    let fee = u128::from(gas_limit) * u128::from(gas_price);
+    println!("[보내는 계정] {from}");
+    println!("[계약용 주소] {alias}");
+    println!("[계약] {to}");
+    println!(
+        "[가스] 한도 {gas_limit} · 가격 {gas_price} wei · 최대 수수료 {} IEUM",
+        format_ieum_amount(fee)
+    );
+    if dry_run {
+        println!("--dry-run: 보내지 않았습니다.");
+        return Ok(());
+    }
+    let nonce = rpc(
+        3,
+        "eth_getTransactionCount",
+        serde_json::json!([from, "pending"]),
+    )?;
+    let nonce = u64::try_from(parse_rpc_quantity(&nonce, "nonce")?)
+        .map_err(|_| "RPC nonce가 u64 범위를 벗어났습니다.".to_string())?;
+    let transaction = wallet.sign_action(
+        to.clone(),
+        value,
+        fee,
+        nonce,
+        ieum_chain::model::TransactionAction::PqEvm {
+            data,
+            gas_limit,
+            gas_price,
+        },
+    );
+    let response = rpc(
+        4,
+        "ieum_sendSignedTransaction",
+        serde_json::json!([transaction]),
+    )?;
+    if let Some(error) = response.get("error") {
+        return Err(format!("계약 호출 제출 실패: {error}"));
+    }
+    let hash = response
+        .get("result")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("거래 해시를 받지 못했습니다.")?
+        .to_string();
+    println!("계약 호출 제출: {hash}");
+    for _ in 0..90 {
+        let receipt = rpc(5, "eth_getTransactionReceipt", serde_json::json!([hash]))?;
+        if let Some(receipt) = receipt.get("result").filter(|r| !r.is_null()) {
+            let ok = receipt.get("status").and_then(serde_json::Value::as_str) == Some("0x1");
+            if ok {
+                println!(
+                    "성공: 블록 {}",
+                    receipt
+                        .get("blockNumber")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("?")
+                );
+                return Ok(());
+            }
+            return Err(format!("계약이 거래를 거절했습니다(되돌림): {hash}"));
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    Err(format!("영수증 대기 시간 초과: {hash}"))
 }
 
 fn parse_rpc_quantity(response: &serde_json::Value, name: &str) -> Result<u128, String> {
