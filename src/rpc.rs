@@ -1,5 +1,5 @@
 use crate::archive::StateSnapshot;
-use crate::consensus::{FinalityCertificate, Validator};
+use crate::consensus::{ConsensusMessage, FinalityCertificate, Validator, VoteType};
 use crate::model::{Block, Transaction};
 use crate::{
     ArchiveStore, Blockchain, CommunicationEnvelope, CommunicationInbox, GenesisConfig, Keystore,
@@ -15,7 +15,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use sha2::Digest;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -93,6 +93,8 @@ struct RpcState {
     validators: Vec<Validator>,
     locked_addresses: HashSet<String>,
     finality_history: VecDeque<FinalityCertificate>,
+    /// 확정 뒤 늦게 도착한 precommit의 서명자(높이별). 서명률 통계에만 씁니다.
+    late_signers: HashMap<u64, BTreeSet<String>>,
     audit_log_path: PathBuf,
     block_time_ms: u64,
     validator_interest_policy: crate::validator_interest::ValidatorInterestPolicy,
@@ -168,6 +170,51 @@ impl RpcNodeHandle {
             .persist_certified_snapshot(snapshot, certificate)?;
         Ok(())
     }
+    /// 이미 확정된 높이에 늦게 도착한 precommit을 서명률 통계에 더합니다.
+    /// 확정 블록과 같은 해시·등록 검증자·올바른 서명일 때만 받고, 새로 더했으면 true입니다.
+    /// 확정 인증서와 합의 상태는 바꾸지 않습니다.
+    pub fn record_late_precommit(&self, vote: &ConsensusMessage) -> Result<bool, String> {
+        if vote.vote_type != VoteType::Precommit {
+            return Ok(false);
+        }
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| "RPC 상태 쓰기 잠금이 손상되었습니다.".to_string())?;
+        if !state.validators.iter().any(|v| v.id == vote.validator_id) {
+            return Ok(false);
+        }
+        let Some(certificate) = state
+            .finality_history
+            .iter()
+            .rev()
+            .find(|c| c.block.height == vote.height)
+        else {
+            return Ok(false);
+        };
+        if certificate.block.hash != vote.block_hash
+            || certificate
+                .precommits
+                .iter()
+                .any(|existing| existing.validator_id == vote.validator_id)
+        {
+            return Ok(false);
+        }
+        if state
+            .late_signers
+            .get(&vote.height)
+            .is_some_and(|set| set.contains(&vote.validator_id))
+        {
+            return Ok(false);
+        }
+        vote.verify()?;
+        state
+            .late_signers
+            .entry(vote.height)
+            .or_default()
+            .insert(vote.validator_id.clone());
+        Ok(true)
+    }
     pub fn record_finality(&self, certificate: FinalityCertificate) -> Result<(), String> {
         let mut state = self
             .state
@@ -176,6 +223,9 @@ impl RpcNodeHandle {
         state.finality_history.push_back(certificate);
         while state.finality_history.len() > 10_000 {
             state.finality_history.pop_front();
+        }
+        if let Some(oldest) = state.finality_history.front().map(|c| c.block.height) {
+            state.late_signers.retain(|height, _| *height >= oldest);
         }
         Ok(())
     }
@@ -607,6 +657,7 @@ impl RpcServer {
                     .map(|v| normalize_address(v))
                     .collect(),
                 finality_history: VecDeque::new(),
+                late_signers: HashMap::new(),
                 audit_log_path: config.data_dir.join("audit/admin-actions.jsonl"),
                 block_time_ms: config.block_time_ms,
                 validator_interest_policy: config.validator_interest_policy.clone(),
@@ -1577,11 +1628,13 @@ fn dispatch(
             let history: Vec<_> = state.finality_history.iter().rev().take(window).collect();
             let blocks = history.len() as u64;
             let validators: Vec<_> = state.validators.iter().map(|validator| {
-                let signed = history
-                    .iter()
-                    .filter(|certificate| certificate.precommits.iter().any(|vote| vote.validator_id == validator.id))
-                    .count() as u64;
+                // 확정 인증서에 들어간 서명과, 확정 뒤 늦게 도착해 검증한 서명을 함께 셉니다.
+                let in_certificate = |certificate: &FinalityCertificate| certificate.precommits.iter().any(|vote| vote.validator_id == validator.id);
+                let late = |certificate: &FinalityCertificate| state.late_signers.get(&certificate.block.height).is_some_and(|set| set.contains(&validator.id));
+                let in_time = history.iter().filter(|c| in_certificate(c)).count() as u64;
+                let signed = history.iter().filter(|c| in_certificate(c) || late(c)).count() as u64;
                 json!({"id": validator.id, "votingPower": validator.voting_power, "signedBlocks": signed,
+                    "certificateSignedBlocks": in_time, "lateSignedBlocks": signed - in_time,
                     "eligibleBlocks": blocks, "signingRatePercent": if blocks == 0 { 0.0 } else { signed as f64 * 100.0 / blocks as f64 }})
             }).collect();
             Ok(
@@ -3215,6 +3268,105 @@ mod tests {
                 .join("ledger"),
             ..RpcConfig::default()
         }
+    }
+
+    #[test]
+    fn late_precommits_count_for_signing_rate_without_touching_certificates() {
+        use crate::wallet::Wallet;
+        let keys: Vec<_> = (1..=4).map(|n| Wallet::from_seed([n; 32])).collect();
+        let outsider = Wallet::from_seed([9; 32]);
+        let mut config = test_rpc_config("late-precommits");
+        config.validators = keys
+            .iter()
+            .map(|key| Validator::new(key.address(), 100))
+            .collect();
+        let server = RpcServer::new(config);
+        let handle = RpcNodeHandle {
+            state: server.state.clone(),
+        };
+        let mut block = Block {
+            height: 7,
+            previous_hash: "p".repeat(64),
+            timestamp: 1_796_000_000,
+            producer: keys[0].address(),
+            transactions: vec![],
+            system_events: vec![],
+            base_fee_per_byte: None,
+            hash: String::new(),
+        };
+        block.hash = block.calculate_hash();
+        let hash = block.hash.clone();
+        let certificate = FinalityCertificate {
+            block,
+            round: 0,
+            precommits: keys
+                .iter()
+                .take(3)
+                .map(|key| ConsensusMessage::precommit(7, 0, key, &hash))
+                .collect(),
+        };
+        handle.record_finality(certificate.clone()).unwrap();
+
+        // 다른 검증자 이름을 붙인 위조 서명은 거부합니다.
+        let mut forged = ConsensusMessage::precommit(7, 0, &keys[2], &hash);
+        forged.validator_id = keys[3].address();
+        assert!(handle.record_late_precommit(&forged).is_err());
+
+        let late = ConsensusMessage::precommit(7, 0, &keys[3], &hash);
+        assert!(handle.record_late_precommit(&late).unwrap());
+        assert!(
+            !handle.record_late_precommit(&late).unwrap(),
+            "same signer twice"
+        );
+        assert!(
+            !handle
+                .record_late_precommit(&ConsensusMessage::precommit(7, 0, &keys[0], &hash))
+                .unwrap(),
+            "already in certificate"
+        );
+        assert!(
+            !handle
+                .record_late_precommit(&ConsensusMessage::precommit(7, 0, &keys[3], "x".repeat(64)))
+                .unwrap(),
+            "other block"
+        );
+        assert!(
+            !handle
+                .record_late_precommit(&ConsensusMessage::precommit(8, 0, &keys[3], &hash))
+                .unwrap(),
+            "unknown height"
+        );
+        assert!(
+            !handle
+                .record_late_precommit(&ConsensusMessage::precommit(7, 0, &outsider, &hash))
+                .unwrap(),
+            "not a validator"
+        );
+        assert!(
+            !handle
+                .record_late_precommit(&ConsensusMessage::prevote(7, 0, &keys[3], &hash))
+                .unwrap(),
+            "prevote"
+        );
+        let shared = server.state.clone();
+        let status = dispatch(&shared, "ieum_validatorStatus", &[]).unwrap();
+        let rows = status["validators"].as_array().unwrap();
+        let row = rows.iter().find(|r| r["id"] == keys[3].address()).unwrap();
+        assert_eq!(row["signedBlocks"], 1);
+        assert_eq!(row["certificateSignedBlocks"], 0);
+        assert_eq!(row["lateSignedBlocks"], 1);
+        assert_eq!(
+            shared
+                .read()
+                .unwrap()
+                .finality_history
+                .back()
+                .unwrap()
+                .precommits
+                .len(),
+            3,
+            "certificate unchanged"
+        );
     }
 
     #[test]
