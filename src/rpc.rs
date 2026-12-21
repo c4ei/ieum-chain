@@ -1290,7 +1290,8 @@ fn dispatch(
                 .values()
                 .try_fold(0_u128, |sum, value| sum.checked_add(*value))
                 .ok_or_else(|| (-32603, "최초 발행량 합계가 u128 범위를 넘었습니다.".into()))?;
-            let bal_ija_paid_all = state.chain.blocks.iter().try_fold(
+            let history = blocks_in_range(&state, 0, state.chain.tip_height())?;
+            let bal_ija_paid_all = history.iter().try_fold(
                 0_u128,
                 |total, block| {
                     block.system_events.iter().try_fold(total, |subtotal, event| {
@@ -1394,7 +1395,8 @@ fn dispatch(
                 .clamp(1, 10_000) as usize;
             let state = read_state(state)?;
             let mut items = Vec::new();
-            for block in state.chain.blocks.iter().rev() {
+            let history = blocks_in_range(&state, 0, state.chain.tip_height())?;
+            for block in history.iter().rev() {
                 for event in block.system_events.iter().rev() {
                     if let crate::scheduled_event::ScheduledEventAction::HolderDailyReward {
                         snapshot_height,
@@ -2922,11 +2924,12 @@ fn logs_matching(state: &RpcState, filter: &Value) -> Result<Vec<Value>, (i64, S
         })
         .unwrap_or_default();
     let mut found = Vec::new();
-    for height in from..=to.min(tip) {
-        let Some(block) = find_block_by_height(state, height)? else {
-            continue;
-        };
-        let block = &block;
+    let blocks = if from > to.min(tip) {
+        Vec::new()
+    } else {
+        blocks_in_range(state, from, to.min(tip))?
+    };
+    for block in &blocks {
         let mut log_index = 0;
         for (index, transaction) in block.transactions.iter().enumerate() {
             let Some(receipt) = chain.evm_receipt(&transaction.id()) else {
@@ -3099,26 +3102,7 @@ fn transfers_query(state: &RpcState, filter: &Value) -> Result<Value, (i64, Stri
             "complete": true, "nextBlock": from, "transfers": []}));
     }
 
-    let mut blocks: Vec<Block> = state
-        .archive
-        .load_all_blocks()
-        .map_err(|message| (-32603, message))?
-        .into_iter()
-        .filter(|block| (from..=to).contains(&block.height))
-        .collect();
-    let archived: std::collections::HashSet<u64> =
-        blocks.iter().map(|block| block.height).collect();
-    blocks.extend(
-        state
-            .chain
-            .blocks
-            .iter()
-            .filter(|block| {
-                (from..=to).contains(&block.height) && !archived.contains(&block.height)
-            })
-            .cloned(),
-    );
-    blocks.sort_by_key(|block| block.height);
+    let blocks = blocks_in_range(state, from, to)?;
 
     let mut transfers = Vec::new();
     let mut scanned_to = to;
@@ -3166,6 +3150,31 @@ fn transfers_query(state: &RpcState, filter: &Value) -> Result<Value, (i64, Stri
         "nextBlock": scanned_to + 1,
         "transfers": transfers
     }))
+}
+
+/// 보관소(체크포인트 이전 블록 포함)와 활성 창을 합쳐 높이 범위의 블록을 한 번에 읽습니다.
+/// 보관소 파일은 호출마다 한 번만 읽습니다(높이마다 다시 읽지 않음).
+fn blocks_in_range(state: &RpcState, from: u64, to: u64) -> Result<Vec<Block>, (i64, String)> {
+    let mut blocks: Vec<Block> = state
+        .archive
+        .load_all_blocks()
+        .map_err(|message| (-32603, message))?
+        .into_iter()
+        .filter(|block| (from..=to).contains(&block.height))
+        .collect();
+    let archived: HashSet<u64> = blocks.iter().map(|block| block.height).collect();
+    blocks.extend(
+        state
+            .chain
+            .blocks
+            .iter()
+            .filter(|block| {
+                (from..=to).contains(&block.height) && !archived.contains(&block.height)
+            })
+            .cloned(),
+    );
+    blocks.sort_by_key(|block| block.height);
+    Ok(blocks)
 }
 
 fn find_block_by_height(state: &RpcState, height: u64) -> Result<Option<Block>, (i64, String)> {
@@ -3783,6 +3792,19 @@ mod tests {
         .unwrap();
         assert_eq!(archived_logs.as_array().unwrap().len(), 1);
         assert_eq!(archived_logs[0]["blockNumber"], json!(log_height));
+        // 공급량·보유 보상 이력도 같은 방식으로 보관소 블록을 모두 본다.
+        {
+            let state = shared.read().unwrap();
+            let tip = state.chain.tip_height();
+            let heights: Vec<u64> = blocks_in_range(&state, 0, tip)
+                .unwrap()
+                .iter()
+                .map(|block| block.height)
+                .collect();
+            assert_eq!(heights, (0..=tip).collect::<Vec<_>>());
+        }
+        assert!(dispatch(&shared, "ieum_supplyStatus", &[]).is_ok());
+        assert!(dispatch(&shared, "ieum_holderRewardHistory", &[]).is_ok());
 
         let mut query = revm::primitives::keccak256("deposits(address)")[..4].to_vec();
         query.extend([0u8; 12]);
