@@ -1046,7 +1046,7 @@ fn dispatch(
         "eth_getLogs" => {
             let filter = params.first().cloned().unwrap_or(Value::Null);
             let state = read_state(state)?;
-            Ok(Value::Array(logs_matching(&state.chain, &filter)?))
+            Ok(Value::Array(logs_matching(&state, &filter)?))
         }
         "eth_getUncleCountByBlockHash" | "eth_getUncleCountByBlockNumber" => Ok(json!("0x0")),
         // EIP-1559가 없는 legacy 체인입니다. 우선 수수료는 0, 기본 수수료는 0으로 응답합니다.
@@ -2866,8 +2866,10 @@ fn logs_bloom(logs: &[crate::evm::EvmLog]) -> String {
     format!("0x{}", hex::encode(bloom))
 }
 
-/// eth_getLogs 필터(fromBlock, toBlock, blockHash, address, topics)를 활성 블록에 적용합니다.
-fn logs_matching(chain: &Blockchain, filter: &Value) -> Result<Vec<Value>, (i64, String)> {
+/// eth_getLogs 필터(fromBlock, toBlock, blockHash, address, topics)를 적용합니다.
+/// 활성 창 밖으로 옮겨진 블록도 보관소에서 찾아 로그를 돌려줍니다.
+fn logs_matching(state: &RpcState, filter: &Value) -> Result<Vec<Value>, (i64, String)> {
+    let chain = &state.chain;
     let tip = chain.tip_height();
     let block_number = |key: &str, default: u64| -> Result<u64, (i64, String)> {
         match filter.get(key).and_then(Value::as_str) {
@@ -2880,8 +2882,7 @@ fn logs_matching(chain: &Blockchain, filter: &Value) -> Result<Vec<Value>, (i64,
     };
     let (from, to) = match filter.get("blockHash").and_then(Value::as_str) {
         Some(hash) => {
-            let block = chain
-                .block_by_hash(hash.trim_start_matches("0x"))
+            let block = find_block_by_hash(state, hash.trim_start_matches("0x"))?
                 .ok_or_else(|| (-32602, "블록을 찾을 수 없습니다.".to_string()))?;
             (block.height, block.height)
         }
@@ -2922,9 +2923,10 @@ fn logs_matching(chain: &Blockchain, filter: &Value) -> Result<Vec<Value>, (i64,
         .unwrap_or_default();
     let mut found = Vec::new();
     for height in from..=to.min(tip) {
-        let Some(block) = chain.block_by_height(height) else {
+        let Some(block) = find_block_by_height(state, height)? else {
             continue;
         };
+        let block = &block;
         let mut log_index = 0;
         for (index, transaction) in block.transactions.iter().enumerate() {
             let Some(receipt) = chain.evm_receipt(&transaction.id()) else {
@@ -3758,6 +3760,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(logs.as_array().unwrap().len(), 1);
+
+        // 체크포인트 복원 뒤처럼 옛 블록이 활성 창에 없고 보관소에만 있어도 로그를 찾아야 한다.
+        let log_height = logs[0]["blockNumber"].as_str().unwrap().to_string();
+        dispatch(
+            &shared,
+            "eth_sendRawTransaction",
+            &[json!(sign(&[0x11; 20], 1, &[], 2, 21_000))],
+        )
+        .unwrap();
+        finalize(&handle);
+        {
+            let mut state = shared.write().unwrap();
+            let tip = state.chain.tip_height();
+            state.chain.blocks.retain(|block| block.height == tip);
+        }
+        let archived_logs = dispatch(
+            &shared,
+            "eth_getLogs",
+            &[json!({"fromBlock": "0x0", "toBlock": "latest", "address": vault})],
+        )
+        .unwrap();
+        assert_eq!(archived_logs.as_array().unwrap().len(), 1);
+        assert_eq!(archived_logs[0]["blockNumber"], json!(log_height));
 
         let mut query = revm::primitives::keccak256("deposits(address)")[..4].to_vec();
         query.extend([0u8; 12]);
