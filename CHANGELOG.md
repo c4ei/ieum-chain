@@ -1,5 +1,9 @@
 # 변경 기록
 
+## 1.0.35.0 - 2026-12-21
+
+- **`eth_getLogs`가 보관소로 옮겨진 블록의 로그를 빠뜨리던 문제 수정.** 노드가 체크포인트에서 다시 시작하면 그 이전 블록은 활성 창에 없고 보관소에만 있는데, `eth_getLogs`는 활성 창만 훑어서 옛 로그를 돌려주지 않았습니다(운영 RPC에서 0~latest 조회 시 2건만 나오고, 높이 24·26·28·38~47·106·107·117·121·131·132의 로그가 빠짐). 이제 `eth_getBlockByNumber`처럼 보관소를 먼저 찾고, `blockHash` 필터도 보관소 블록을 찾습니다. 영수증(`eth_getTransactionReceipt`)은 원래 정상이었습니다.
+
 ## 1.0.34.0 - 2026-12-18
 
 - **ieum1 계약 호출 CLI `account call`.** `ieum-chain account call --from ieum1… --to 0x계약 --data 0x… [--value] [--gas-limit] [--dry-run]`. 노드 가스 추정에 바이트 요금(v12)만큼을 더해 서명하고 영수증까지 기다립니다. 재단 잠금 계약(`0x42e0efb40f0bbd75b1e1f5727549a1d48fc6e7d7`)의 매달 `release()`(`--data 0x86d1a69f`)를 재단 키로 부를 때 씁니다(첫 해제 2027-03-01).
