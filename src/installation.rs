@@ -113,6 +113,8 @@ pub fn align_validators_config_with_genesis(
             return Ok(None);
         }
     } else if !path.exists() {
+        // 새로 설치한 일반 노드(client)는 validators.json이 없습니다. 제네시스 검증자로 만듭니다.
+        write_genesis_validators(path, genesis)?;
         return Ok(None);
     }
     let backup = path.with_file_name("validators.pre-pq-genesis.json");
@@ -123,14 +125,24 @@ pub fn align_validators_config_with_genesis(
         ));
     }
     fs::rename(path, &backup).map_err(|error| format!("검증자 설정 백업 실패: {error}"))?;
+    write_genesis_validators(path, genesis)?;
+    Ok(Some(backup))
+}
+
+fn write_genesis_validators(
+    path: &Path,
+    genesis: &ieum_chain::genesis::GenesisConfig,
+) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("설정 폴더 생성 실패: {error}"))?;
+    }
     let config = serde_json::json!({
         "chain_id": genesis.chain_id.to_string(),
         "validators": genesis.validators,
     });
     let mut json = serde_json::to_string_pretty(&config).map_err(|error| error.to_string())?;
     json.push('\n');
-    fs::write(path, json).map_err(|error| format!("검증자 설정 저장 실패: {error}"))?;
-    Ok(Some(backup))
+    fs::write(path, json).map_err(|error| format!("검증자 설정 저장 실패: {error}"))
 }
 
 /// 서버 최초 실행에 필요한 서버별 비밀키와 로컬 원장을 준비합니다.
@@ -616,6 +628,35 @@ mod tests {
             ieum_chain::genesis::IEUM_MAINNET_GENESIS_TIME
         );
         assert!(root.join("config/genesis.pre-pq-genesis.json").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn fresh_client_gets_genesis_validator_config() {
+        // 릴리스 실행파일만 받은 새 일반 노드: config/ 폴더도 validators.json도 없다.
+        let root = temp_root("fresh-client-validators");
+        let path = root.join("config/validators.json");
+        let genesis: ieum_chain::genesis::GenesisConfig =
+            serde_json::from_str(include_str!("../config/genesis.json")).unwrap();
+        assert!(
+            align_validators_config_with_genesis(&path, &genesis)
+                .unwrap()
+                .is_none()
+        );
+        let config: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(config["chain_id"], "21004");
+        assert_eq!(
+            config["validators"].as_array().unwrap().len(),
+            genesis.validators.len()
+        );
+        // 두 번째 실행은 그대로 둔다(백업 없음).
+        assert!(
+            align_validators_config_with_genesis(&path, &genesis)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!root.join("config/validators.pre-pq-genesis.json").exists());
         fs::remove_dir_all(root).unwrap();
     }
 
