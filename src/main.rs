@@ -898,6 +898,7 @@ async fn main() -> Result<(), String> {
         ban_duration: Duration::from_secs(10 * 60),
         storage_dir: args.storage_provide.clone(),
         storage_accept: storage_accept.clone(),
+        serve_sync: !is_client,
     };
     let startup_peers = config.bootstrap_peers.clone();
     let (peer_id, commands, mut events) = P2pNode::new(config).run().await?;

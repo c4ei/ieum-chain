@@ -1290,7 +1290,8 @@ fn dispatch(
                 .values()
                 .try_fold(0_u128, |sum, value| sum.checked_add(*value))
                 .ok_or_else(|| (-32603, "최초 발행량 합계가 u128 범위를 넘었습니다.".into()))?;
-            let history = blocks_in_range(&state, 0, state.chain.tip_height())?;
+            let (history, history_from_height) =
+                blocks_in_range(&state, 0, state.chain.tip_height())?;
             let bal_ija_paid_all = history.iter().try_fold(
                 0_u128,
                 |total, block| {
@@ -1318,6 +1319,9 @@ fn dispatch(
                 "Bal_MaxSupply": crate::MAX_SUPPLY.to_string(),
                 "Bal_RemainingMintable": crate::MAX_SUPPLY.saturating_sub(bal_all).to_string(),
                 "Bal_Ija_Paid_All": bal_ija_paid_all.to_string(),
+                // 0이 아니면 이 노드는 스냅샷 이후 이력만 있어 이자 누계가 일부만 집계된 값입니다.
+                "historyFromHeight": history_from_height,
+                "Bal_Ija_Paid_Complete": history_from_height == 0,
                 "Bal_Ija_Minted_All": "0",
                 "Bal_NodeReward_Minted_All": "0",
                 "Bal_Foundation": bal_foundation.to_string(),
@@ -1395,7 +1399,8 @@ fn dispatch(
                 .clamp(1, 10_000) as usize;
             let state = read_state(state)?;
             let mut items = Vec::new();
-            let history = blocks_in_range(&state, 0, state.chain.tip_height())?;
+            let (history, history_from_height) =
+                blocks_in_range(&state, 0, state.chain.tip_height())?;
             for block in history.iter().rev() {
                 for event in block.system_events.iter().rev() {
                     if let crate::scheduled_event::ScheduledEventAction::HolderDailyReward {
@@ -1422,13 +1427,15 @@ fn dispatch(
                                 "privacyNotice": "온체인 지급 기록에는 IP와 국가를 저장하지 않습니다."
                             }));
                             if items.len() >= limit {
-                                return Ok(json!({"items": items, "limited": true}));
+                                return Ok(
+                                    json!({"items": items, "limited": true, "historyFromHeight": history_from_height}),
+                                );
                             }
                         }
                     }
                 }
             }
-            Ok(json!({"items": items, "limited": false}))
+            Ok(json!({"items": items, "limited": false, "historyFromHeight": history_from_height}))
         }
         "ieum_stakingStatus" => {
             let wanted = params
@@ -2927,7 +2934,11 @@ fn logs_matching(state: &RpcState, filter: &Value) -> Result<Vec<Value>, (i64, S
     let blocks = if from > to.min(tip) {
         Vec::new()
     } else {
-        blocks_in_range(state, from, to.min(tip))?
+        let (blocks, base) = blocks_in_range(state, from, to.min(tip))?;
+        if from < base {
+            return Err(history_gap_error(base));
+        }
+        blocks
     };
     for block in &blocks {
         let mut log_index = 0;
@@ -3102,7 +3113,10 @@ fn transfers_query(state: &RpcState, filter: &Value) -> Result<Value, (i64, Stri
             "complete": true, "nextBlock": from, "transfers": []}));
     }
 
-    let blocks = blocks_in_range(state, from, to)?;
+    let (blocks, base) = blocks_in_range(state, from, to)?;
+    if from < base {
+        return Err(history_gap_error(base));
+    }
 
     let mut transfers = Vec::new();
     let mut scanned_to = to;
@@ -3154,27 +3168,57 @@ fn transfers_query(state: &RpcState, filter: &Value) -> Result<Value, (i64, Stri
 
 /// 보관소(체크포인트 이전 블록 포함)와 활성 창을 합쳐 높이 범위의 블록을 한 번에 읽습니다.
 /// 보관소 파일은 호출마다 한 번만 읽습니다(높이마다 다시 읽지 않음).
-fn blocks_in_range(state: &RpcState, from: u64, to: u64) -> Result<Vec<Block>, (i64, String)> {
+/// 함께 돌려주는 값은 이 노드가 빈틈 없이 가진 이력의 시작 높이입니다(스냅샷으로 붙은 노드는 0보다 큼).
+fn blocks_in_range(
+    state: &RpcState,
+    from: u64,
+    to: u64,
+) -> Result<(Vec<Block>, u64), (i64, String)> {
     let mut blocks: Vec<Block> = state
         .archive
         .load_all_blocks()
-        .map_err(|message| (-32603, message))?
-        .into_iter()
-        .filter(|block| (from..=to).contains(&block.height))
-        .collect();
+        .map_err(|message| (-32603, message))?;
     let archived: HashSet<u64> = blocks.iter().map(|block| block.height).collect();
     blocks.extend(
         state
             .chain
             .blocks
             .iter()
-            .filter(|block| {
-                (from..=to).contains(&block.height) && !archived.contains(&block.height)
-            })
+            .filter(|block| !archived.contains(&block.height))
             .cloned(),
     );
     blocks.sort_by_key(|block| block.height);
-    Ok(blocks)
+    let heights: Vec<u64> = blocks.iter().map(|block| block.height).collect();
+    let base = history_base(&heights);
+    blocks.retain(|block| (from..=to).contains(&block.height));
+    Ok((blocks, base))
+}
+
+/// 정렬된 높이 목록에서 마지막까지 끊김 없이 이어지는 구간의 시작 높이를 구합니다.
+/// 0부터 끝까지 다 있으면 0입니다. 스냅샷으로 동기화한 노드는 그 스냅샷 높이 근처가 됩니다.
+fn history_base(heights: &[u64]) -> u64 {
+    let Some(&last) = heights.last() else {
+        return 0;
+    };
+    let mut base = last;
+    for &height in heights.iter().rev().skip(1) {
+        if height + 1 == base {
+            base = height;
+        } else {
+            break;
+        }
+    }
+    // 제네시스(0번)는 거래가 없으므로 1번부터 이어지면 전체 이력으로 봅니다.
+    if base <= 1 { 0 } else { base }
+}
+
+fn history_gap_error(base: u64) -> (i64, String) {
+    (
+        -32000,
+        format!(
+            "이 노드는 높이 {base}부터 블록 이력을 보관합니다(스냅샷으로 동기화). 그 이전 기록은 전체 이력을 가진 노드에서 조회하세요."
+        ),
+    )
 }
 
 fn find_block_by_height(state: &RpcState, height: u64) -> Result<Option<Block>, (i64, String)> {
@@ -3796,11 +3840,9 @@ mod tests {
         {
             let state = shared.read().unwrap();
             let tip = state.chain.tip_height();
-            let heights: Vec<u64> = blocks_in_range(&state, 0, tip)
-                .unwrap()
-                .iter()
-                .map(|block| block.height)
-                .collect();
+            let (blocks, base) = blocks_in_range(&state, 0, tip).unwrap();
+            assert_eq!(base, 0);
+            let heights: Vec<u64> = blocks.iter().map(|block| block.height).collect();
             assert_eq!(heights, (0..=tip).collect::<Vec<_>>());
         }
         assert!(dispatch(&shared, "ieum_supplyStatus", &[]).is_ok());
@@ -3824,6 +3866,19 @@ mod tests {
             u128::from_str_radix(deposited.as_str().unwrap().trim_start_matches("0x"), 16).unwrap(),
             100
         );
+    }
+
+    #[test]
+    fn history_base_finds_start_of_last_contiguous_run() {
+        assert_eq!(history_base(&[]), 0);
+        assert_eq!(history_base(&[0, 1, 2, 3]), 0);
+        assert_eq!(history_base(&[143]), 143);
+        assert_eq!(history_base(&[0, 143]), 143);
+        assert_eq!(history_base(&[0, 1, 2, 5, 6]), 5);
+        assert_eq!(history_base(&[1, 2, 3]), 0);
+        let error = history_gap_error(143);
+        assert_eq!(error.0, -32000);
+        assert!(error.1.contains("143"));
     }
 
     #[test]
