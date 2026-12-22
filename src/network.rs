@@ -183,6 +183,9 @@ pub struct NetworkConfig {
     pub storage_dir: Option<PathBuf>,
     /// 제공자가 조각을 받아도 되는 계약 목록입니다. 코어가 체인 상태로 갱신합니다.
     pub storage_accept: Option<StorageAccept>,
+    /// 다른 노드의 직접 동기화 요청에 블록·snapshot으로 답하는지 여부입니다.
+    /// 일반(client) 노드는 답할 내용이 없으므로 요청을 바로 닫아 상대가 시간 초과까지 기다리지 않게 합니다.
+    pub serve_sync: bool,
 }
 
 /// 내 주소가 replica인 활성 계약의 root → 크기, 그리고 등록 용량입니다.
@@ -207,6 +210,7 @@ impl Default for NetworkConfig {
             ban_duration: Duration::from_secs(10 * 60),
             storage_dir: None,
             storage_accept: None,
+            serve_sync: true,
         }
     }
 }
@@ -870,6 +874,7 @@ impl P2pNode {
         let peer_cache_path = config.peer_cache_path.clone();
         let storage_dir = config.storage_dir.clone();
         let storage_accept = config.storage_accept.clone();
+        let serve_sync = config.serve_sync;
         let mut peer_cache = PersistentPeerCache::load(peer_cache_path.as_deref());
 
         let identity_key = config
@@ -1240,6 +1245,7 @@ impl P2pNode {
                             storage_dir: storage_dir.as_deref(),
                             pending_storage_requests: &mut pending_storage_requests,
                             storage_accept: storage_accept.as_ref(),
+                            serve_sync,
                             pending_chunk_requests: &mut pending_chunk_requests,
                         };
                         if let Err(error) = handle_swarm_event(
@@ -1535,6 +1541,7 @@ struct SwarmEventContext<'a> {
     pending_storage_requests: &'a mut HashMap<request_response::OutboundRequestId, u64>,
     storage_accept: Option<&'a StorageAccept>,
     pending_chunk_requests: &'a mut HashMap<request_response::OutboundRequestId, u64>,
+    serve_sync: bool,
 }
 
 async fn handle_swarm_event(
@@ -1559,6 +1566,7 @@ async fn handle_swarm_event(
         pending_storage_requests,
         storage_accept,
         pending_chunk_requests,
+        serve_sync,
     } = context;
 
     match event {
@@ -1931,6 +1939,11 @@ async fn handle_swarm_event(
                     if guard.check(&peer.to_string()) == PeerDecision::TemporarilyBlocked {
                         return Ok(());
                     }
+                    if !serve_sync {
+                        // 일반 노드: 응답 채널을 바로 닫아 요청한 쪽이 다른 피어로 넘어가게 합니다.
+                        drop(channel);
+                        return Ok(());
+                    }
                     pending_sync_responses
                         .entry(peer)
                         .or_default()
@@ -1972,6 +1985,10 @@ async fn handle_swarm_event(
             }
             request_response::Event::InboundFailure { peer, error, .. } => {
                 pending_sync_responses.remove(&peer);
+                if !serve_sync {
+                    // 위에서 일부러 닫은 요청이라 기록하지 않습니다.
+                    return Ok(());
+                }
                 crate::logger::write_repeated_error(&format!(
                     "[동기화 직접 수신 실패] PeerId: {peer} · {error}"
                 ));
