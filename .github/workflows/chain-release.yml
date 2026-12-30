@@ -262,13 +262,14 @@ jobs:
               "published_at": int(os.environ["PUBLISHED_AT"]),
               "notes": f"IEUM Chain v{os.environ['VERSION']} signed release",
               "artifacts": {
-                  "linux-x86_64": {
-                      "url": "https://github.com/c4ei/ieum-chain/releases/latest/download/ieum-chain-linux-x86_64",
-                      "sha256": os.environ["ARTIFACT_SHA256"],
-                  },
+                  # Core가 artifacts를 BTreeMap(키 이름순)으로 다시 직렬화해 서명을 확인하므로 이름순으로 둔다.
                   "linux-aarch64": {
                       "url": "https://github.com/c4ei/ieum-chain/releases/latest/download/ieum-chain-linux-aarch64",
                       "sha256": os.environ["ARTIFACT_SHA256_AARCH64"],
+                  },
+                  "linux-x86_64": {
+                      "url": "https://github.com/c4ei/ieum-chain/releases/latest/download/ieum-chain-linux-x86_64",
+                      "sha256": os.environ["ARTIFACT_SHA256"],
                   }
               },
           }
