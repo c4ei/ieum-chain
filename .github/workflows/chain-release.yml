@@ -89,6 +89,11 @@ jobs:
             target: x86_64-unknown-linux-gnu
             binary: ieum-chain
             asset: ieum-chain-linux-x86_64
+          # 라즈베리파이·ARM 미니PC용. 22.04 러너(glibc 2.35)로 빌드해 Debian 12·Raspberry Pi OS(glibc 2.36)에서도 돈다.
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+            binary: ieum-chain
+            asset: ieum-chain-linux-aarch64
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             binary: ieum-chain.exe
@@ -154,7 +159,9 @@ jobs:
           set -euo pipefail
           mkdir -p release
           cp "$SOURCE" "release/$ASSET"
-          python - "$ASSET" <<'PY'
+          # ARM 러너에는 python 별칭이 없을 수 있어 python3를 먼저 찾는다(Windows는 python).
+          PYTHON="$(command -v python3 || command -v python)"
+          "$PYTHON" - "$ASSET" <<'PY'
           import hashlib
           import pathlib
           import sys
@@ -233,6 +240,7 @@ jobs:
           version="${RELEASE_TAG#v}"
           protocol_version="$(sed -n 's/^const SUPPORTED_PROTOCOL_VERSION: u32 = \([0-9][0-9]*\);/\1/p' src/main.rs | head -n1)"
           artifact_sha256="$(awk '{print $1}' release/ieum-chain-linux-x86_64.sha256)"
+          artifact_sha256_aarch64="$(awk '{print $1}' release/ieum-chain-linux-aarch64.sha256)"
           published_at="$(date +%s)"
           test -n "$protocol_version"
           test "${#artifact_sha256}" -eq 64
@@ -241,6 +249,7 @@ jobs:
           PROTOCOL_VERSION="$protocol_version" \
           PUBLISHED_AT="$published_at" \
           ARTIFACT_SHA256="$artifact_sha256" \
+          ARTIFACT_SHA256_AARCH64="$artifact_sha256_aarch64" \
           UNSIGNED_MANIFEST="$unsigned" \
           python - <<'PY'
           import json
@@ -256,6 +265,10 @@ jobs:
                   "linux-x86_64": {
                       "url": "https://github.com/c4ei/ieum-chain/releases/latest/download/ieum-chain-linux-x86_64",
                       "sha256": os.environ["ARTIFACT_SHA256"],
+                  },
+                  "linux-aarch64": {
+                      "url": "https://github.com/c4ei/ieum-chain/releases/latest/download/ieum-chain-linux-aarch64",
+                      "sha256": os.environ["ARTIFACT_SHA256_AARCH64"],
                   }
               },
           }

@@ -11,7 +11,7 @@ NIST 표준 **ML-DSA (FIPS 204)** 서명과 **ML-KEM (FIPS 203)** 키 교환으�
 | 지금 저장하고 나중에 해독 (HNDL) | X25519 키 교환 → 취약 | **X25519 + ML-KEM 하이브리드** → 둘 다 깨야 해독 |
 | 블록·주소 해시 | SHA-256 · Keccak | 그대로 유지 (그로버 공격에도 128비트 보안) |
 
-`상태: v1.0.38.0 — 0x 서명 선셋(높이 10) · ieum1 계약 호출(높이 20, v11) · 바이트당 가변 수수료·0x EVM 종료(높이 100, v12) · 검증자 ML-DSA-65 · 재단 ML-DSA-44 · 노드 간 X25519MLKEM768 · 업데이트 ML-DSA 이중 서명 · 지갑 ieum1 계정(1.0.4.0)` · 상세 계획 → [`docs/PQC_PLAN.md`](docs/PQC_PLAN.md) · 릴리스 → [`docs/VERSION_1.0.30.0_FEE_MARKET.md`](docs/VERSION_1.0.30.0_FEE_MARKET.md)
+`상태: v1.0.39.0 — 0x 서명 선셋(높이 10) · ieum1 계약 호출(높이 20, v11) · 바이트당 가변 수수료·0x EVM 종료(높이 100, v12) · 검증자 ML-DSA-65 · 재단 ML-DSA-44 · 노드 간 X25519MLKEM768 · 업데이트 ML-DSA 이중 서명 · 지갑 ieum1 계정(1.0.4.0)` · 상세 계획 → [`docs/PQC_PLAN.md`](docs/PQC_PLAN.md) · 릴리스 → [`docs/VERSION_1.0.30.0_FEE_MARKET.md`](docs/VERSION_1.0.30.0_FEE_MARKET.md)
 
 </div>
 
@@ -53,6 +53,14 @@ NIST 표준 **ML-DSA (FIPS 204)** 서명과 **ML-KEM (FIPS 203)** 키 교환으�
 보상 주소당 하루 0.3 IEUM(웹 출석 보상 포함)까지, 같은 /24·/48 대역은 2대까지 인정됩니다. 일반 잔액 + 적립이
 100 IEUM이 되면 담보 노드가 되고, 100 IEUM 미만 적립이 60일 동안 늘지 않으면 노드 보상 예산으로 돌아갑니다.
 내 적립 현황은 RPC `ieum_accrualStatus`나 탐색기 주소 페이지에서 볼 수 있습니다.
+
+## 노드 한 줄 설치 (Ubuntu·Debian·라즈베리파이 64비트)
+
+```bash
+curl -fsSL https://iem.aah.name/install.sh | sudo bash
+```
+
+`/opt/ieum-node`에 최신 릴리스를 받아(sha256 확인) systemd 서비스 `ieum-node`로 등록합니다. 보상 주소 연결과 내 노드 상태는 <https://iem.aah.name/node>에서 합니다. UDP 7001을 공유기·방화벽에서 열어 두면 공개 노드로 판정돼 적립을 받을 수 있습니다.
 
 ## 개발자: 계약 배포와 지갑 연결
 

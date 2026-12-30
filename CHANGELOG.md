@@ -1,5 +1,10 @@
 # 변경 기록
 
+## 1.0.39.0 - 2026-12-30
+
+- **라즈베리파이·ARM 미니PC용 실행 파일(`ieum-chain-linux-aarch64`)을 릴리스에 추가.** Ubuntu 22.04 ARM 러너에서 빌드해 Debian 12·Raspberry Pi OS(64비트)에서도 돌아갑니다. 자동 업데이트 manifest에도 `linux-aarch64`를 넣어 ARM 노드도 새 버전을 받습니다.
+- 노드 동작·합의 규칙은 바뀌지 않습니다(코드 변경 없음). 한 줄 노드 설치(`https://iem.aah.name/install.sh`, IEUM Manager 1.0.0.103)가 이 파일을 씁니다.
+
 ## 1.0.38.0 - 2026-12-22
 
 - **스냅샷으로 붙은 노드가 없는 이력을 빈 값으로 답하지 않도록.** 새 노드는 최근 상태(스냅샷)로 동기화해 그 이전 블록이 없습니다. 지금까지는 그 범위를 `eth_getLogs`·`ieum_getTransfers`로 조회하면 0건, `ieum_supplyStatus`의 이자 누계는 0으로 답해 진짜 값처럼 보였습니다(112 시험: 로그 0건, 운영 33건). 이제 이력 시작 높이보다 앞을 조회하면 "이 노드는 높이 N부터 블록 이력을 보관합니다" 오류(-32000)를 돌려주고, `ieum_supplyStatus`·`ieum_holderRewardHistory`에 `historyFromHeight`(전체 이력이면 0)와 `Bal_Ija_Paid_Complete`를 붙입니다. 전체 이력을 가진 메인 노드의 응답은 그대로입니다.
