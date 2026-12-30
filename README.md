@@ -49,63 +49,20 @@ NIST 표준 **ML-DSA (FIPS 204)** 서명과 **ML-KEM (FIPS 203)** 키 교환으�
 금액은 고정 이율이 아니라 당일 적격 노드 수와 재단 보상 풀에 따라 달라집니다.
 메인 검증 서버 주소·PeerId는 이 일반 공개 노드 보상에서 제외됩니다.
 
-# IEUM Chain v1.0.8.0 메인넷 실행 안내
+담보가 아직 없어도 노드를 켜 두면 보상이 **잠긴 적립**으로 쌓입니다(프로토콜 v5, 메인넷 높이 175부터 활성. 높이는 [탐색기](https://iem.aah.name)에서 확인). 적립은 보낼 수 없고,
+보상 주소당 하루 0.3 IEUM(웹 출석 보상 포함)까지, 같은 /24·/48 대역은 2대까지 인정됩니다. 일반 잔액 + 적립이
+100 IEUM이 되면 담보 노드가 되고, 100 IEUM 미만 적립이 60일 동안 늘지 않으면 노드 보상 예산으로 돌아갑니다.
+내 적립 현황은 RPC `ieum_accrualStatus`나 탐색기 주소 페이지에서 볼 수 있습니다.
 
-최신 릴리스와 배포 절차는 [`docs/VERSION_1.0.8.0_RELEASE.md`](docs/VERSION_1.0.8.0_RELEASE.md)를,
-snapshot 체크포인트 보호 변경은
-[`docs/VERSION_1.0.7.2_RESTART_SNAPSHOT_GUARD.md`](docs/VERSION_1.0.7.2_RESTART_SNAPSHOT_GUARD.md)를
-참고하세요.
+## 개발자: 계약 배포와 지갑 연결
 
+v12(높이 100)부터 계약 배포·호출은 ieum1 서명(`pq_evm` 거래, `ieum_sendSignedTransaction`)으로만 받습니다. 조회(`eth_call`, `eth_getBalance`, `eth_getLogs` 등)는 표준 RPC 그대로입니다.
 
-v0.23.12는 Wallet의 중복 nonce 전송을 막기 위해 pending nonce 조회를 보완합니다.
-자세한 내용은 [`docs/VERSION_0.23.12_PENDING_NONCE.md`](docs/VERSION_0.23.12_PENDING_NONCE.md)를
-참고하세요. v0.23.11은 확정 전 mempool 거래 조회와 운영 진단 스크립트를 추가했습니다.
-[`docs/VERSION_0.23.11_PENDING_TRANSACTION_DIAGNOSTICS.md`](docs/VERSION_0.23.11_PENDING_TRANSACTION_DIAGNOSTICS.md)를
-참고하세요. v0.23.10은 검증자가 잠긴 값의 `valid_round` 증명을 runtime 캐시에서 잃더라도
-검증 완료된 prevote 기록에서 다시 구성합니다. 증명이 불완전하면 충돌 블록을
-제안하지 않고 거래를 보존합니다. 운영 복구와 배포 순서는
-[`docs/VERSION_0.23.10_BFT_VALID_ROUND_RECONSTRUCTION.md`](docs/VERSION_0.23.10_BFT_VALID_ROUND_RECONSTRUCTION.md)를
-따르세요.
+- **[ieum-script](https://github.com/c4ei/ieum-script)**: 한글로도 쓰는 계약 언어(Solidity 0.8로 변환) + ieum1 배포·호출 SDK와 CLI(`npx ieum deploy …`). Hardhat·Foundry 산출물도 배포할 수 있습니다.
+- **[ieum-extension](https://github.com/c4ei/ieum-extension)**: 이음 지갑 크롬 확장. 이음 사이트에 `window.ieum`(EIP-1193 모양)을 제공해 연결·거래 승인을 받습니다.
+- 공개 RPC: `https://irpc.aah.name` · 탐색기: <https://iem.aah.name>
 
-v0.23.9는 최대 발행량 210,000,000 IEUM과 재단 최초 배분량 21,000,000 IEUM을
-제네시스 합의 규칙으로 고정합니다. 기존 운영 원장은 백업 후 새 제네시스로 전환해야 합니다.
-전환 순서는 [`docs/VERSION_0.23.9_FOUNDATION_GENESIS.md`](docs/VERSION_0.23.9_FOUNDATION_GENESIS.md)를
-따르세요.
-
-v0.23.8은 MetaMask legacy raw 거래의 `gasPrice`·`gas` 조회 표시를 바로잡고,
-확정 거래의 잔액·nonce·영수증이 RPC 재시작 뒤에도 동일하게 복원되는지 자동
-검증합니다. 배포와 검증 절차는
-[`docs/VERSION_0.23.8_TRANSACTION_RESTART_BASICS.md`](docs/VERSION_0.23.8_TRANSACTION_RESTART_BASICS.md)를
-참고하세요.
-
-v0.23.7은 검증 노드가 서로 다른 블록에 잠긴 뒤 라운드만 증가하던 교착을 해소하도록
-서명된 `valid_round` prevote 인증서, 안전한 잠금 전환, 합의 wire v2를 추가합니다.
-배포·검증 절차는
-[`docs/VERSION_0.23.7_BFT_VALID_ROUND_RECOVERY.md`](docs/VERSION_0.23.7_BFT_VALID_ROUND_RECOVERY.md)를
-참고하세요.
-
-v0.23.0은 실제 잠금형 `delegate / undelegate / claim`, 합의 시각 기준 7일 해제 대기,
-위임자별 일일 보상, 이중투표 증거 기반 5% 페널티와 상태·스냅샷 회계를 추가합니다.
-운영 활성화 전 반드시 [`docs/VERSION_0.23.0.md`](docs/VERSION_0.23.0.md)의
-프로토콜 v3 공동 전환 절차를 따르세요.
-
-v0.23.5의 메인넷 Genesis, 최초 배분 공개 절차, 일반 보유·최초 참여 보상 및
-장애·이중서명·키 탈취 훈련은
-[`docs/VERSION_0.23.5_MAINNET_TOKENOMICS_AND_DRILLS.md`](docs/VERSION_0.23.5_MAINNET_TOKENOMICS_AND_DRILLS.md)를 참고하세요.
-
-v0.22.6은 연결 유지 중 놓친 확정 블록을 5초 주기로 다시 동기화합니다. 자세한 내용은
-[`docs/VERSION_0.22.6_PERIODIC_SYNC_BALANCE_FIX.md`](docs/VERSION_0.22.6_PERIODIC_SYNC_BALANCE_FIX.md)를 참고하세요.
-
-v0.22.7은 릴레이를 거친 sync 응답도 실제 작성자별 독립 quorum으로 집계합니다.
-[`docs/VERSION_0.22.7_SYNC_QUORUM_ORIGIN_FIX.md`](docs/VERSION_0.22.7_SYNC_QUORUM_ORIGIN_FIX.md)를 참고하세요.
-
-설치, systemd, 계정, 백업, 자동 업데이트와 익스플로러 연동은
-[`docs/IEUM_USER_MANUAL_FIRST_RELEASE.md`](docs/IEUM_USER_MANUAL_FIRST_RELEASE.md)에,
-이번 운영 관측 변경과 배포·태그 절차는
-[`docs/VERSION_0.22.4.md`](docs/VERSION_0.22.4.md)에 정리되어 있습니다.
-
-v0.22.5의 검증자 2/3 인증 스냅샷, 최근 6개 보관, 악성 snapshot 피어 차단과
-운영 적용 순서는 [`docs/VERSION_0.22.5.md`](docs/VERSION_0.22.5.md)를 참고하세요.
+개발자용 빌드, 테스트, 구조 설명은 [README_DEV.md](README_DEV.md)를, v0.22~v1.0.8 시절 안내는 [docs/README_HISTORY.md](docs/README_HISTORY.md)를 참고하세요.
 
 ## Ubuntu 신규 노드 배포본 자동 생성
 
@@ -408,11 +365,9 @@ secp256k1 계정 keystore가 생성됩니다. 백업은 삭제하지 마세요.
 
 개발자용 빌드, 테스트, 구조 설명은 [README_DEV.md](README_DEV.md)를 참고하세요.
 
-## 로드맵: 스마트 계약 (EVM → 이음 스크립트)
+## 스마트 계약 (EVM → 이음 스크립트)
 
-이음 체인에 EVM을 탑재해 Solidity 계약(ERC-20, NFT, DEX)을 그대로 실행하고, 그 위에 하루 만에 배울 수 있는 쉬운 계약 언어 **이음 스크립트**를 얹을 계획입니다.
+- **EVM 탑재: 완료.** revm 기반 실행·가스, Solidity 계약(ERC-20·NFT 등) 실행. v12부터 배포·호출은 ieum1 서명(`pq_evm`)으로만 받습니다.
+- **이음 스크립트: 공개.** 컴파일러·CLI·SDK는 [ieum-script](https://github.com/c4ei/ieum-script), 브라우저 놀이터는 <https://iem.aah.name/dev>.
 
-- **A. EVM 탑재 (약 13주):** 상태 저장 → revm 실행·가스 → MetaMask·Remix 호환 → 테스트넷과 aah.name 이전 리허설 → v4 활성화
-- **B. 이음 스크립트 (A2 이후 병행, 약 8주):** Solidity 0.8로 변환하는 컴파일러, `ieum` CLI, 브라우저 Playground, 하루 과정 교재
-
-구조도, 문법 초안과 예제, 단계별 완료 기준, 위험은 [docs/SMART_CONTRACT_DESIGN.md](docs/SMART_CONTRACT_DESIGN.md)에 있습니다.
+처음 설계(구조도, 문법 초안, 단계별 기준)는 [docs/SMART_CONTRACT_DESIGN.md](docs/SMART_CONTRACT_DESIGN.md)에 있습니다.
